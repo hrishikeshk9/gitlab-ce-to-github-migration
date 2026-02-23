@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Migration Console &mdash; GitLab &rarr; GitHub</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --orange: #d29922; --red: #f85149;
+      --purple: #bc8cff; --blue: #58a6ff;
+    }
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+
+    /* ── Layout ── */
+    .shell { max-width:1200px; margin:0 auto; padding:2rem 1.5rem; }
+    header { text-align:center; margin-bottom:2rem; padding-bottom:1rem; border-bottom:1px solid var(--border); }
+    header h1 { font-size:1.6rem; font-weight:600; }
+    header h1 span { color:var(--accent); }
+    header p { color:var(--muted); font-size:.9rem; margin-top:.3rem; }
+    .back-link { color:var(--muted); font-size:.85rem; text-decoration:none; }
+    .back-link:hover { color:var(--accent); }
+
+    /* ── Form ── */
+    .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:1.5rem 2rem; margin-bottom:1.5rem; }
+    .form-group { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.2rem 1.4rem; }
+    .form-group h2 { font-size:.95rem; color:var(--muted); margin-bottom:.9rem; text-transform:uppercase; letter-spacing:.04em; display:flex; align-items:center; gap:.5rem; }
+    .form-group h2 .icon { width:20px; height:20px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:.7rem; font-weight:700; }
+    .icon-gl { background:var(--orange); color:#000; }
+    .icon-gh { background:var(--text); color:#000; }
+    label { display:block; font-size:.82rem; color:var(--muted); margin-bottom:.3rem; margin-top:.7rem; }
+    label:first-of-type { margin-top:0; }
+    input[type=text], input[type=password] {
+      width:100%; padding:.55rem .75rem; background:var(--bg); color:var(--text);
+      border:1px solid var(--border); border-radius:6px; font-size:.88rem; outline:none;
+      transition:border-color .2s;
+    }
+    input:focus { border-color:var(--accent); }
+    input::placeholder { color:var(--muted); opacity:.6; }
+    .input-hint { font-size:.72rem; color:var(--muted); margin-top:.15rem; }
+
+    .checkbox-row { display:flex; align-items:center; gap:.5rem; margin-top:.8rem; }
+    .checkbox-row input[type=checkbox] { accent-color:var(--accent); width:16px; height:16px; }
+    .checkbox-row label { margin:0; font-size:.85rem; color:var(--text); }
+
+    /* ── Radio toggle ── */
+    .radio-group { display:flex; gap:0; margin-top:.5rem; margin-bottom:.5rem; }
+    .radio-group label {
+      flex:1; text-align:center; padding:.45rem .8rem; font-size:.82rem; font-weight:600;
+      background:var(--bg); border:1px solid var(--border); color:var(--muted);
+      cursor:pointer; transition:all .2s; margin:0;
+    }
+    .radio-group label:first-child { border-radius:6px 0 0 6px; }
+    .radio-group label:last-child  { border-radius:0 6px 6px 0; border-left:none; }
+    .radio-group input[type=radio] { display:none; }
+    .radio-group label.active { background:var(--accent); color:#000; border-color:var(--accent); }
+
+    /* ── Stage selector ── */
+    .stage-selector { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem 1.4rem; margin-bottom:1.5rem; }
+    .stage-selector h3 { font-size:.85rem; color:var(--muted); margin-bottom:.8rem; text-transform:uppercase; letter-spacing:.04em; display:flex; align-items:center; gap:.5rem; }
+    .stage-checks { display:flex; flex-wrap:wrap; gap:.6rem 1.5rem; }
+    .stage-check { display:flex; align-items:center; gap:.45rem; }
+    .stage-check input[type=checkbox] { accent-color:var(--accent); width:16px; height:16px; }
+    .stage-check label { font-size:.85rem; color:var(--text); margin:0; cursor:pointer; }
+    .stage-check .stage-desc { font-size:.72rem; color:var(--muted); margin-left:.2rem; }
+    .stage-actions { display:flex; gap:.8rem; margin-top:.6rem; }
+    .stage-actions button { padding:.25rem .7rem; font-size:.72rem; border:1px solid var(--border); background:var(--bg); color:var(--muted); border-radius:4px; cursor:pointer; }
+    .stage-actions button:hover { color:var(--accent); border-color:var(--accent); }
+
+    /* ── Preset dropdown ── */
+    .preset-bar { margin-bottom:1.5rem; display:flex; align-items:center; gap:1rem; flex-wrap:wrap; }
+    .preset-bar label { margin:0; font-size:.85rem; color:var(--muted); white-space:nowrap; }
+    .preset-bar select {
+      background:var(--card); color:var(--text); border:1px solid var(--border);
+      padding:.4rem .7rem; border-radius:6px; font-size:.85rem; outline:none; min-width:200px;
+    }
+    .preset-bar select:focus { border-color:var(--accent); }
+    .preset-info { font-size:.78rem; color:var(--muted); }
+
+    /* ── Buttons ── */
+    .btn-row { display:flex; gap:1rem; margin-bottom:2rem; flex-wrap:wrap; }
+    button {
+      padding:.6rem 1.6rem; font-size:.92rem; font-weight:600; border:none; border-radius:8px;
+      cursor:pointer; transition:opacity .2s, transform .1s;
+    }
+    button:active { transform:scale(.97); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    .btn-migrate { background:var(--green); color:#000; }
+    .btn-migrate:hover:not(:disabled) { opacity:.88; }
+    .btn-rollback { background:var(--red); color:#fff; }
+    .btn-rollback:hover:not(:disabled) { opacity:.88; }
+    .btn-secondary { background:var(--border); color:var(--text); }
+    .btn-secondary:hover:not(:disabled) { opacity:.88; }
+
+    /* ── Progress ── */
+    .progress-section { margin-bottom:2rem; }
+    .progress-bar-wrap {
+      background:var(--card); border:1px solid var(--border); border-radius:8px;
+      height:32px; overflow:hidden; position:relative; margin-bottom:.5rem;
+    }
+    .progress-bar {
+      height:100%; background:linear-gradient(90deg,var(--accent),var(--green));
+      transition:width .4s ease; width:0%;
+      display:flex; align-items:center; justify-content:center;
+      font-size:.8rem; font-weight:700; color:#000; min-width:40px;
+    }
+    .progress-label { font-size:.82rem; color:var(--muted); text-align:right; }
+
+    /* ── Swimlane ── */
+    .swimlane { display:flex; gap:0; margin-bottom:2rem; border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+    .lane {
+      flex:1; padding:.8rem .6rem; text-align:center; background:var(--card);
+      border-right:1px solid var(--border); position:relative; transition:background .3s;
+    }
+    .lane:last-child { border-right:none; }
+    .lane .lane-num { font-size:.7rem; color:var(--muted); margin-bottom:.2rem; }
+    .lane .lane-name { font-size:.78rem; font-weight:600; white-space:nowrap; }
+    .lane .lane-status { font-size:.68rem; margin-top:.35rem; }
+    .lane.pending   { color:var(--muted); }
+    .lane.active    { background:rgba(88,166,255,.12); color:var(--accent); }
+    .lane.active .lane-name { color:var(--accent); }
+    .lane.done      { background:rgba(63,185,80,.09); color:var(--green); }
+    .lane.done .lane-name { color:var(--green); }
+    .lane.failed    { background:rgba(248,81,73,.09); color:var(--red); }
+    .lane.failed .lane-name { color:var(--red); }
+    .lane.skipped   { background:rgba(139,148,158,.06); color:var(--muted); opacity:.5; }
+    .lane.skipped .lane-name { color:var(--muted); text-decoration:line-through; }
+
+    /* ── Stats ── */
+    .migration-stats {
+      display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr));
+      gap:.8rem; margin-bottom:2rem;
+    }
+    .mstat {
+      background:var(--card); border:1px solid var(--border); border-radius:8px;
+      padding:.8rem 1rem; text-align:center;
+    }
+    .mstat .mval { font-size:1.3rem; font-weight:700; color:var(--accent); }
+    .mstat .mlbl { font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+
+    /* ── Log ── */
+    .log-section h3 { font-size:.9rem; color:var(--muted); margin-bottom:.5rem; text-transform:uppercase; letter-spacing:.04em; }
+    .log-box {
+      background:#010409; border:1px solid var(--border); border-radius:8px;
+      padding:.8rem 1rem; height:300px; overflow-y:auto;
+      font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+      font-size:.8rem; line-height:1.7; color:var(--green);
+    }
+    .log-box .log-err { color:var(--red); }
+    .log-box .log-info { color:var(--muted); }
+    .log-box .log-warn { color:var(--orange); }
+    .log-box::-webkit-scrollbar { width:6px; }
+    .log-box::-webkit-scrollbar-track { background:transparent; }
+    .log-box::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+
+    /* ── Toast ── */
+    .toast {
+      position:fixed; top:1.5rem; right:1.5rem; padding:.8rem 1.4rem;
+      border-radius:8px; font-size:.88rem; font-weight:500; z-index:9999;
+      opacity:0; transform:translateY(-10px); transition:all .3s;
+    }
+    .toast.show { opacity:1; transform:translateY(0); }
+    .toast-ok { background:var(--green); color:#000; }
+    .toast-err { background:var(--red); color:#fff; }
+
+    /* ── Creds table ── */
+    .creds-summary {
+      background:var(--card); border:1px solid var(--border); border-radius:8px;
+      padding:1rem 1.2rem; margin-bottom:1.5rem; font-size:.82rem;
+    }
+    .creds-summary h3 { font-size:.85rem; color:var(--muted); margin-bottom:.5rem; text-transform:uppercase; letter-spacing:.04em; }
+    .cred-row { display:flex; gap:1rem; padding:.25rem 0; border-bottom:1px solid rgba(255,255,255,.04); }
+    .cred-row:last-child { border-bottom:none; }
+    .cred-label { width:140px; color:var(--muted); flex-shrink:0; }
+    .cred-value { color:var(--green); font-family:monospace; word-break:break-all; }
+
+    /* ── Active Migrations Sidebar ── */
+    .active-migrations-panel {
+      background:var(--card); border:1px solid var(--border); border-radius:8px;
+      padding:1rem 1.2rem; margin-bottom:1.5rem;
+    }
+    .active-migrations-panel h3 {
+      font-size:.85rem; color:var(--muted); margin-bottom:.8rem; text-transform:uppercase;
+      letter-spacing:.04em; display:flex; align-items:center; justify-content:space-between;
+    }
+    .active-migrations-panel h3 .count {
+      background:var(--accent); color:#000; font-size:.7rem; font-weight:700;
+      padding:.1rem .4rem; border-radius:10px; min-width:20px; text-align:center;
+    }
+    .active-migrations-panel h3 .count.zero { background:var(--border); color:var(--muted); }
+    .active-mig-list { display:flex; flex-direction:column; gap:.6rem; }
+    .active-mig-item {
+      background:var(--bg); border:1px solid var(--border); border-radius:6px;
+      padding:.6rem .8rem; font-size:.8rem; cursor:pointer; transition:border-color .2s;
+    }
+    .active-mig-item:hover { border-color:var(--accent); }
+    .active-mig-item.status-running { border-left:3px solid var(--accent); }
+    .active-mig-item.status-completed { border-left:3px solid var(--green); }
+    .active-mig-item.status-failed { border-left:3px solid var(--red); }
+    .active-mig-item.status-queued { border-left:3px solid var(--orange); }
+    .ami-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:.3rem; }
+    .ami-title { font-weight:600; font-size:.82rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
+    .ami-badge {
+      padding:.1rem .4rem; border-radius:10px; font-size:.65rem; font-weight:600;
+      text-transform:uppercase; letter-spacing:.02em;
+    }
+    .ami-badge-running { background:rgba(88,166,255,.15); color:var(--accent); }
+    .ami-badge-completed { background:rgba(63,185,80,.15); color:var(--green); }
+    .ami-badge-failed { background:rgba(248,81,73,.15); color:var(--red); }
+    .ami-badge-queued { background:rgba(210,153,34,.15); color:var(--orange); }
+    .ami-progress {
+      height:4px; background:var(--border); border-radius:2px; overflow:hidden; margin-bottom:.2rem;
+    }
+    .ami-progress-bar {
+      height:100%; background:linear-gradient(90deg,var(--accent),var(--green)); transition:width .4s;
+    }
+    .ami-meta { font-size:.7rem; color:var(--muted); display:flex; justify-content:space-between; }
+    .ami-empty { color:var(--muted); font-size:.78rem; text-align:center; padding:.8rem; }
+    .view-all-link {
+      display:block; text-align:center; margin-top:.6rem; font-size:.78rem;
+      color:var(--accent); text-decoration:none;
+    }
+    .view-all-link:hover { text-decoration:underline; }
+
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.6} }
+    .ami-badge-running { animation:pulse 2s infinite; }
+
+    /* ── Responsive ── */
+    @media (max-width:700px) {
+      .form-grid { grid-template-columns:1fr; }
+      .swimlane { flex-wrap:wrap; }
+      .lane { flex:none; width:50%; }
+      .stage-checks { flex-direction:column; }
+    }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <a href="/" class="back-link">&larr; Back to Hub</a>
+    <h1>Migration <span>Console</span></h1>
+    <p>540 repos &middot; 12 CI templates &middot; Windows + Linux &middot; Enter credentials, hit Migrate, watch it go.</p>
+    <div style="display:flex;justify-content:center;gap:1.5rem;margin-top:.6rem;">
+      <a href="/" style="color:var(--muted);font-size:.82rem;text-decoration:none;">Hub</a>
+      <a href="/migrate.html" style="color:var(--accent);font-size:.82rem;text-decoration:none;border-bottom:1px solid var(--accent);">Console</a>
+      <a href="/dashboard.html" style="color:var(--muted);font-size:.82rem;text-decoration:none;">Dashboard</a>
+    </div>
+  </header>
+
+  <!-- ══════ Quick Creds Reference ══════ -->
+  <div class="creds-summary">
+    <h3>Default Credentials (pre-filled below)</h3>
+    <div class="cred-row"><span class="cred-label">GitLab URL</span><span class="cred-value">http://localhost:8929</span></div>
+    <div class="cred-row"><span class="cred-label">Username</span><span class="cred-value">root</span></div>
+    <div class="cred-row"><span class="cred-label">Password</span><span class="cred-value">password123</span></div>
+    <div class="cred-row"><span class="cred-label">PAT</span><span class="cred-value">idczTEweFZwLiVrunNPZ</span></div>
+    <div class="cred-row"><span class="cred-label">Root Group (all)</span><span class="cred-value">org-alpha (or any of 10 groups)</span></div>
+  </div>
+
+  <!-- ══════ Active Migrations Panel ══════ -->
+  <div class="active-migrations-panel" id="active-mig-panel">
+    <h3>
+      Active &amp; Recent Migrations
+      <span class="count zero" id="ami-count">0</span>
+    </h3>
+    <div class="active-mig-list" id="ami-list">
+      <div class="ami-empty">No migrations yet. Submit one below or via API.</div>
+    </div>
+    <a class="view-all-link" href="/dashboard.html">View full dashboard &rarr;</a>
+  </div>
+
+  <!-- ══════ Preset Selector ══════ -->
+  <div class="preset-bar">
+    <label for="preset">Quick Preset:</label>
+    <select id="preset" onchange="applyPreset()">
+      <option value="">-- select --</option>
+      <option value="local-all">Local GitLab &mdash; All 10 orgs (org-alpha &hellip; org-kappa)</option>
+      <option value="local-alpha">Local GitLab &mdash; org-alpha only</option>
+      <option value="local-bravo">Local GitLab &mdash; org-bravo only</option>
+      <option value="local-charlie">Local GitLab &mdash; org-charlie only</option>
+      <option value="custom">Custom / External GitLab</option>
+    </select>
+    <span class="preset-info" id="preset-info"></span>
+  </div>
+
+  <!-- ══════ Form ══════ -->
+  <div class="form-grid">
+    <!-- ── GitLab Source ── -->
+    <div class="form-group">
+      <h2><span class="icon icon-gl">GL</span> GitLab Source</h2>
+      <label for="gl_url">GitLab URL</label>
+      <input type="text" id="gl_url" placeholder="http://localhost:8929 or https://gitlab.company.com" value="http://localhost:8929">
+      <div class="input-hint">Use http://localhost:8929 for the local demo, or your own GitLab instance URL</div>
+
+      <label for="gl_group">Group ID / path</label>
+      <input type="text" id="gl_group" placeholder="org-alpha" value="org-alpha">
+      <div class="input-hint">Root groups: org-alpha, org-bravo, org-charlie, org-delta, org-echo, org-foxtrot, org-golf, org-hotel, org-india, org-kappa</div>
+
+      <label for="gl_user">Username</label>
+      <input type="text" id="gl_user" placeholder="root" value="root">
+
+      <label for="gl_token">Personal Access Token</label>
+      <input type="text" id="gl_token" placeholder="glpat-xxxxx" value="idczTEweFZwLiVrunNPZ">
+      <div class="input-hint">Hardcoded local PAT. Replace with your own for external GitLab.</div>
+    </div>
+
+    <!-- ── GitHub Target ── -->
+    <div class="form-group">
+      <h2><span class="icon icon-gh">GH</span> GitHub Target</h2>
+
+      <!-- Account type toggle -->
+      <label>Account type</label>
+      <div class="radio-group" id="gh-type-toggle">
+        <label class="active" onclick="setGHType('org')">
+          <input type="radio" name="gh_type" value="org" checked>
+          <span>&#127970; Organization</span>
+        </label>
+        <label onclick="setGHType('personal')">
+          <input type="radio" name="gh_type" value="personal">
+          <span>&#128100; Personal Account</span>
+        </label>
+      </div>
+      <div class="input-hint" id="gh-type-hint">Repos will be created under the organization. Teams &amp; permissions will be provisioned.</div>
+
+      <div id="gh-org-row">
+        <label for="gh_org">Organization</label>
+        <input type="text" id="gh_org" placeholder="my-github-org">
+        <div class="input-hint">GitHub org slug (must already exist)</div>
+      </div>
+
+      <label for="gh_user">Username</label>
+      <input type="text" id="gh_user" placeholder="gh-admin">
+      <div class="input-hint" id="gh-user-hint">Your GitHub username (used for user mapping)</div>
+
+      <label for="gh_token">Personal Access Token</label>
+      <input type="password" id="gh_token" placeholder="ghp_xxxxx">
+      <div class="input-hint">Needs scopes: repo, admin:org, workflow (org &amp; personal both need <code style="color:var(--green)">repo</code>)</div>
+
+      <div class="checkbox-row">
+        <input type="checkbox" id="dry_run" checked>
+        <label for="dry_run">Dry run (no writes to GitHub)</label>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════ Stage Selection ══════ -->
+  <div class="stage-selector">
+    <h3>&#9881; Migration Stages <span style="font-size:.72rem;font-weight:400;color:var(--muted);">&mdash; un-check to skip</span></h3>
+    <div class="stage-checks">
+      <div class="stage-check">
+        <input type="checkbox" id="stg-discovery" checked data-stage="discovery">
+        <label for="stg-discovery">1. Discovery</label>
+        <span class="stage-desc">(scan GitLab groups &amp; repos)</span>
+      </div>
+      <div class="stage-check">
+        <input type="checkbox" id="stg-users" checked data-stage="users">
+        <label for="stg-users">2. Users &amp; Teams</label>
+        <span class="stage-desc">(map identities, provision teams)</span>
+      </div>
+      <div class="stage-check">
+        <input type="checkbox" id="stg-repos" checked data-stage="repos">
+        <label for="stg-repos">3. Repo Mirror</label>
+        <span class="stage-desc">(git push --mirror + issues/MRs)</span>
+      </div>
+      <div class="stage-check">
+        <input type="checkbox" id="stg-cicd" checked data-stage="cicd">
+        <label for="stg-cicd">4. CI/CD Convert</label>
+        <span class="stage-desc">(.gitlab-ci.yml &rarr; GitHub Actions)</span>
+      </div>
+      <div class="stage-check">
+        <input type="checkbox" id="stg-validation" checked data-stage="validation">
+        <label for="stg-validation">5. Validation</label>
+        <span class="stage-desc">(compare SHA, counts, CI parity)</span>
+      </div>
+    </div>
+    <div class="stage-actions">
+      <button onclick="selectAllStages()">Select All</button>
+      <button onclick="selectNoStages()">Deselect All</button>
+      <button onclick="selectMinimal()">Minimal (Discover + Repos)</button>
+    </div>
+  </div>
+
+  <!-- ══════ Actions ══════ -->
+  <div class="btn-row">
+    <button class="btn-migrate" id="btn-migrate" onclick="startMigration()">&#9654; Migrate</button>
+    <button class="btn-rollback" id="btn-rollback" onclick="startRollback()">&#8634; Rollback</button>
+    <button class="btn-secondary" onclick="resetUI()">&#10227; Reset</button>
+  </div>
+
+  <!-- ══════ Stats ══════ -->
+  <div class="migration-stats">
+    <div class="mstat"><div class="mval" id="st-groups">-</div><div class="mlbl">Groups</div></div>
+    <div class="mstat"><div class="mval" id="st-repos">-</div><div class="mlbl">Repositories</div></div>
+    <div class="mstat"><div class="mval" id="st-pipelines">-</div><div class="mlbl">CI Pipelines</div></div>
+    <div class="mstat"><div class="mval" id="st-issues">-</div><div class="mlbl">Issues</div></div>
+    <div class="mstat"><div class="mval" id="st-mrs">-</div><div class="mlbl">Merge Requests</div></div>
+    <div class="mstat"><div class="mval" id="st-elapsed">0s</div><div class="mlbl">Elapsed</div></div>
+  </div>
+
+  <!-- ══════ Progress ══════ -->
+  <div class="progress-section">
+    <div class="progress-bar-wrap">
+      <div class="progress-bar" id="pbar">0 %</div>
+    </div>
+    <div class="progress-label" id="plabel">Idle</div>
+  </div>
+
+  <!-- ══════ Swimlane ══════ -->
+  <div class="swimlane" id="swimlane">
+    <div class="lane pending" data-stage="discovery">
+      <div class="lane-num">1</div>
+      <div class="lane-name">Discovery</div>
+      <div class="lane-status">pending</div>
+    </div>
+    <div class="lane pending" data-stage="users">
+      <div class="lane-num">2</div>
+      <div class="lane-name">Users &amp; Teams</div>
+      <div class="lane-status">pending</div>
+    </div>
+    <div class="lane pending" data-stage="repos">
+      <div class="lane-num">3</div>
+      <div class="lane-name">Repo Mirror</div>
+      <div class="lane-status">pending</div>
+    </div>
+    <div class="lane pending" data-stage="cicd">
+      <div class="lane-num">4</div>
+      <div class="lane-name">CI/CD Convert</div>
+      <div class="lane-status">pending</div>
+    </div>
+    <div class="lane pending" data-stage="validation">
+      <div class="lane-num">5</div>
+      <div class="lane-name">Validation</div>
+      <div class="lane-status">pending</div>
+    </div>
+  </div>
+
+  <!-- ══════ Log ══════ -->
+  <div class="log-section">
+    <h3>Live Log</h3>
+    <div class="log-box" id="logbox"></div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+// ══════════════════════════════════════════════
+// API base — detect if running on landing page port (9090)
+// or directly on the API port (5555)
+// ══════════════════════════════════════════════
+const API = (location.port === '9090')
+  ? `${location.protocol}//${location.hostname}:5555`
+  : `${location.protocol}//${location.host}`;
+
+const $ = id => document.getElementById(id);
+
+// ── GitHub account type toggle ───────────────
+let ghDestType = 'org';   // 'org' | 'personal'
+
+function setGHType(type) {
+  ghDestType = type;
+  const labels = document.querySelectorAll('#gh-type-toggle label');
+  labels.forEach(l => {
+    const radio = l.querySelector('input[type=radio]');
+    l.classList.toggle('active', radio.value === type);
+    radio.checked = (radio.value === type);
+  });
+  const orgRow   = $('gh-org-row');
+  const hint     = $('gh-type-hint');
+  const userHint = $('gh-user-hint');
+  if (type === 'org') {
+    orgRow.style.display = '';
+    hint.textContent = 'Repos will be created under the organization. Teams & permissions will be provisioned.';
+    userHint.textContent = 'Your GitHub username (used for user mapping)';
+  } else {
+    orgRow.style.display = 'none';
+    hint.textContent = 'Repos will be created under your personal account. Teams stage will be skipped automatically.';
+    userHint.textContent = 'Your GitHub username — repos created under this account';
+  }
+  // If personal, auto-uncheck Users & Teams (teams don't apply to personal accounts)
+  if (type === 'personal') {
+    $('stg-users').checked = false;
+    $('stg-users').disabled = true;
+  } else {
+    $('stg-users').disabled = false;
+  }
+  updateSwimlaneFromCheckboxes();
+}
+
+// ── Stage selection helpers ──────────────────
+function getSelectedStages() {
+  const stages = [];
+  document.querySelectorAll('.stage-check input[type=checkbox]').forEach(cb => {
+    if (cb.checked) stages.push(cb.dataset.stage);
+  });
+  return stages;
+}
+
+function selectAllStages() {
+  document.querySelectorAll('.stage-check input[type=checkbox]').forEach(cb => {
+    if (!cb.disabled) cb.checked = true;
+  });
+  updateSwimlaneFromCheckboxes();
+}
+
+function selectNoStages() {
+  document.querySelectorAll('.stage-check input[type=checkbox]').forEach(cb => {
+    cb.checked = false;
+  });
+  updateSwimlaneFromCheckboxes();
+}
+
+function selectMinimal() {
+  document.querySelectorAll('.stage-check input[type=checkbox]').forEach(cb => {
+    const s = cb.dataset.stage;
+    cb.checked = (s === 'discovery' || s === 'repos') && !cb.disabled;
+  });
+  updateSwimlaneFromCheckboxes();
+}
+
+function updateSwimlaneFromCheckboxes() {
+  const selected = getSelectedStages();
+  document.querySelectorAll('.lane').forEach(l => {
+    const stage = l.dataset.stage;
+    // don't override active/done/failed during a run
+    if (l.classList.contains('active') || l.classList.contains('done') || l.classList.contains('failed')) return;
+    if (selected.includes(stage)) {
+      l.className = 'lane pending';
+      l.querySelector('.lane-status').textContent = 'pending';
+    } else {
+      l.className = 'lane skipped';
+      l.querySelector('.lane-status').textContent = 'skipped';
+    }
+  });
+}
+
+// wire up checkbox change events
+document.querySelectorAll('.stage-check input[type=checkbox]').forEach(cb => {
+  cb.addEventListener('change', updateSwimlaneFromCheckboxes);
+});
+
+// ── Presets ──────────────────────────────────
+const PRESETS = {
+  'local-all': {
+    gl_url: 'http://localhost:8929', gl_group: '', gl_user: 'root',
+    gl_token: 'idczTEweFZwLiVrunNPZ', info: 'All 10 root groups (~540 repos)'
+  },
+  'local-alpha': {
+    gl_url: 'http://localhost:8929', gl_group: 'org-alpha', gl_user: 'root',
+    gl_token: 'idczTEweFZwLiVrunNPZ', info: 'org-alpha only (54 repos, 5 sub-groups)'
+  },
+  'local-bravo': {
+    gl_url: 'http://localhost:8929', gl_group: 'org-bravo', gl_user: 'root',
+    gl_token: 'idczTEweFZwLiVrunNPZ', info: 'org-bravo only (54 repos, 5 sub-groups)'
+  },
+  'local-charlie': {
+    gl_url: 'http://localhost:8929', gl_group: 'org-charlie', gl_user: 'root',
+    gl_token: 'idczTEweFZwLiVrunNPZ', info: 'org-charlie only (54 repos, 5 sub-groups)'
+  },
+  'custom': {
+    gl_url: '', gl_group: '', gl_user: '', gl_token: '', info: 'Fill in your own GitLab URL & credentials'
+  },
+};
+
+function applyPreset() {
+  const key = $('preset').value;
+  if (!key) return;
+  const p = PRESETS[key];
+  if (!p) return;
+  $('gl_url').value   = p.gl_url;
+  $('gl_group').value = p.gl_group;
+  $('gl_user').value  = p.gl_user;
+  $('gl_token').value = p.gl_token;
+  $('preset-info').textContent = p.info;
+}
+
+// ── Helpers ──────────────────────────────────
+function toast(msg, ok=true) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show ' + (ok ? 'toast-ok' : 'toast-err');
+  setTimeout(() => el.className = 'toast', 3000);
+}
+
+function appendLog(msg) {
+  const box = $('logbox');
+  const div = document.createElement('div');
+  if (msg.startsWith('\u2717') || msg.startsWith('ERROR')) div.className = 'log-err';
+  else if (msg.startsWith('WARN') || msg.includes('WARN')) div.className = 'log-warn';
+  else if (msg.startsWith('  ')) div.className = 'log-info';
+  div.textContent = msg;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+function setProgress(pct) {
+  const bar = $('pbar');
+  bar.style.width = pct + '%';
+  bar.textContent = pct + ' %';
+}
+
+function setLabel(txt) { $('plabel').textContent = txt; }
+
+function updateLane(stage, state) {
+  document.querySelectorAll('.lane').forEach(l => {
+    if (l.dataset.stage === stage) {
+      l.className = 'lane ' + state;
+      l.querySelector('.lane-status').textContent =
+        state === 'active' ? 'running\u2026' :
+        state === 'done' ? '\u2713 done' :
+        state === 'failed' ? '\u2717 failed' :
+        state === 'skipped' ? 'skipped' : 'pending';
+    }
+  });
+}
+
+function resetUI() {
+  setProgress(0); setLabel('Idle');
+  $('logbox').innerHTML = '';
+  updateSwimlaneFromCheckboxes();
+  ['st-groups','st-repos','st-pipelines','st-issues','st-mrs'].forEach(id => $(id).textContent = '-');
+  $('st-elapsed').textContent = '0s';
+  if (_timer) { clearInterval(_timer); _timer = null; }
+}
+
+function lockButtons(locked) {
+  $('btn-migrate').disabled = locked;
+  $('btn-rollback').disabled = locked;
+}
+
+function getFormData() {
+  const selectedStages = getSelectedStages();
+  const destType = ghDestType;
+  // For personal account, the "owner" is the username
+  const ghOwner = (destType === 'personal')
+    ? $('gh_user').value.trim()
+    : $('gh_org').value.trim();
+
+  return {
+    gitlab_url:       $('gl_url').value.trim(),
+    gitlab_group:     $('gl_group').value.trim(),
+    gitlab_username:  $('gl_user').value.trim(),
+    gitlab_token:     $('gl_token').value.trim(),
+    github_org:       ghOwner,
+    github_username:  $('gh_user').value.trim(),
+    github_token:     $('gh_token').value.trim(),
+    github_dest_type: destType,       // 'org' | 'personal'
+    dry_run:          $('dry_run').checked,
+    stages:           selectedStages,  // e.g. ['discovery','repos','cicd']
+  };
+}
+
+// ── Elapsed timer ────────────────────────────
+let _timer = null;
+let _startTime = null;
+
+function startTimer() {
+  _startTime = Date.now();
+  if (_timer) clearInterval(_timer);
+  _timer = setInterval(() => {
+    const secs = Math.floor((Date.now() - _startTime) / 1000);
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    $('st-elapsed').textContent = m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }, 1000);
+}
+
+function stopTimer() {
+  if (_timer) { clearInterval(_timer); _timer = null; }
+}
+
+// ── SSE Stream ───────────────────────────────
+let evtSource = null;
+
+function connectSSE() {
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource(API + '/api/events');
+
+  evtSource.addEventListener('snapshot', e => {
+    const d = JSON.parse(e.data);
+    if (d.progress) setProgress(d.progress);
+    if (d.stage) setLabel('Stage: ' + d.stage);
+    (d.stages_done || []).forEach(s => updateLane(s, 'done'));
+    (d.stages_skipped || []).forEach(s => updateLane(s, 'skipped'));
+    if (d.stage && !d.stages_done?.includes(d.stage)) updateLane(d.stage, 'active');
+    (d.log || []).forEach(appendLog);
+    lockButtons(d.running);
+  });
+
+  evtSource.addEventListener('progress', e => {
+    const d = JSON.parse(e.data);
+    setProgress(d.progress);
+    setLabel('Stage: ' + d.stage);
+    updateLane(d.stage, 'active');
+  });
+
+  evtSource.addEventListener('stage_done', e => {
+    const d = JSON.parse(e.data);
+    updateLane(d.stage, 'done');
+  });
+
+  evtSource.addEventListener('stage_skipped', e => {
+    const d = JSON.parse(e.data);
+    updateLane(d.stage, 'skipped');
+  });
+
+  evtSource.addEventListener('log', e => {
+    const d = JSON.parse(e.data);
+    appendLog(d.message);
+    // Parse stats from log
+    const msg = d.message;
+    if (msg.includes('groups found') || msg.includes('Groups:')) {
+      const m = msg.match(/(\d+)\s*(groups|Groups)/);
+      if (m) $('st-groups').textContent = m[1];
+    }
+    if (msg.includes('projects found') || msg.includes('repos') || msg.includes('Projects:') || msg.includes('Repositories:')) {
+      const m = msg.match(/(\d+)\s*(projects|repos|Repos|Projects|Repositories)/i);
+      if (m) $('st-repos').textContent = m[1];
+    }
+    if (msg.includes('pipeline') || msg.includes('CI')) {
+      const m = msg.match(/(\d+)\s*(pipeline|CI)/i);
+      if (m) $('st-pipelines').textContent = m[1];
+    }
+  });
+
+  evtSource.addEventListener('error', e => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d.stage) updateLane(d.stage, 'failed');
+      toast(d.message || 'Error', false);
+      setLabel('Failed: ' + (d.message || ''));
+    } catch(_) {}
+    lockButtons(false);
+    stopTimer();
+  });
+
+  evtSource.addEventListener('done', e => {
+    const d = JSON.parse(e.data);
+    toast(d.message || 'Done!');
+    setLabel(d.message || 'Done');
+    lockButtons(false);
+    stopTimer();
+  });
+
+  evtSource.onerror = () => {};
+}
+
+// ── Actions ──────────────────────────────────
+async function startMigration() {
+  const data = getFormData();
+
+  // Validate
+  if (!data.gitlab_token) { toast('GitLab token required', false); return; }
+  if (data.stages.length === 0) { toast('Select at least one migration stage', false); return; }
+
+  // Non-dry-run needs GitHub credentials
+  if (!data.dry_run) {
+    if (!data.github_token) { toast('GitHub token required (not dry-run)', false); return; }
+    if (data.github_dest_type === 'org' && !data.github_org) {
+      toast('GitHub org required for Organization mode', false); return;
+    }
+    if (data.github_dest_type === 'personal' && !data.github_username) {
+      toast('GitHub username required for Personal mode', false); return;
+    }
+  }
+
+  resetUI();
+  lockButtons(true);
+  startTimer();
+  appendLog('\u25b6 Submitting migration request \u2026');
+  appendLog('  GitLab: ' + data.gitlab_url + ' / group: ' + (data.gitlab_group || '(all)'));
+  appendLog('  GitHub dest: ' + data.github_dest_type + ' \u2192 ' + (data.github_dest_type === 'org' ? data.github_org : data.github_username));
+  appendLog('  Stages: ' + data.stages.join(', '));
+  appendLog('  Dry run: ' + data.dry_run);
+
+  // Mark skipped stages in swimlane
+  const allStages = ['discovery', 'users', 'repos', 'cicd', 'validation'];
+  allStages.forEach(s => {
+    if (!data.stages.includes(s)) updateLane(s, 'skipped');
+  });
+
+  try {
+    const resp = await fetch(API + '/api/migrate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const j = await resp.json();
+    if (!resp.ok) { toast(j.error || 'Failed', false); lockButtons(false); stopTimer(); return; }
+    toast('Migration started');
+    connectSSE();
+  } catch(err) {
+    toast('Cannot reach API server: ' + err.message, false);
+    lockButtons(false);
+    stopTimer();
+  }
+}
+
+async function startRollback() {
+  if (!confirm('This will DELETE all migrated repos & teams from GitHub. Continue?')) return;
+  const data = getFormData();
+  resetUI();
+  lockButtons(true);
+  startTimer();
+  appendLog('\u25b6 Submitting rollback request \u2026');
+
+  document.querySelectorAll('.lane').forEach(l => {
+    l.className = 'lane pending';
+    l.querySelector('.lane-status').textContent = '\u2014';
+  });
+
+  try {
+    const resp = await fetch(API + '/api/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const j = await resp.json();
+    if (!resp.ok) { toast(j.error || 'Failed', false); lockButtons(false); stopTimer(); return; }
+    toast('Rollback started');
+    connectSSE();
+  } catch(err) {
+    toast('Cannot reach API server: ' + err.message, false);
+    lockButtons(false);
+    stopTimer();
+  }
+}
+
+// ── Init ─────────────────────────────────────
+updateSwimlaneFromCheckboxes();
+connectSSE();
+
+// ══════════════════════════════════════════════
+// Active Migrations Panel — polls /api/migrations
+// and shows all migrations (including API-triggered)
+// ══════════════════════════════════════════════
+let _amiMigrations = {};
+let _amiSource = null;
+
+function _amiTimeAgo(iso) {
+  if (!iso) return '-';
+  const secs = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (secs < 60) return `${secs}s ago`;
+  if (secs < 3600) return `${Math.floor(secs/60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs/3600)}h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function _amiDuration(start, end) {
+  if (!start) return '-';
+  const secs = Math.floor(((end ? new Date(end).getTime() : Date.now()) - new Date(start).getTime()) / 1000);
+  const m = Math.floor(secs / 60), s = secs % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function renderActivePanel() {
+  const list = document.getElementById('ami-list');
+  const countBadge = document.getElementById('ami-count');
+  const all = Object.values(_amiMigrations);
+
+  // Sort: running first, then queued, then newest first
+  const order = {running:0, queued:1, failed:2, completed:3, cancelled:4};
+  all.sort((a, b) => {
+    const sa = order[a.status] ?? 9, sb = order[b.status] ?? 9;
+    if (sa !== sb) return sa - sb;
+    return (b.created_at || '').localeCompare(a.created_at || '');
+  });
+
+  // Show max 5
+  const displayed = all.slice(0, 5);
+  const total = all.length;
+  const running = all.filter(m => m.status === 'running').length;
+
+  countBadge.textContent = total;
+  countBadge.className = total > 0 ? (running > 0 ? 'count' : 'count zero') : 'count zero';
+  if (running > 0) countBadge.style.background = 'var(--accent)';
+  else if (total > 0) countBadge.style.background = 'var(--green)';
+  else countBadge.style.background = '';
+
+  if (displayed.length === 0) {
+    list.innerHTML = '<div class="ami-empty">No migrations yet. Submit one below or via API.</div>';
+    return;
+  }
+
+  list.innerHTML = displayed.map(m => {
+    const isRollback = m.source === 'rollback';
+    const title = isRollback ? 'Rollback' : (m.source_group || '(all)') + ' → ' + (m.target || '(dry-run)');
+    const progress = m.progress || 0;
+    const stagesDone = (m.stages_done || []).length;
+    const stagesTotal = (m.stages_requested || []).length;
+    const time = m.status === 'running' ? _amiDuration(m.started_at) : _amiTimeAgo(m.created_at);
+
+    return `
+      <div class="active-mig-item status-${m.status}" onclick="window.open('/dashboard.html','_self')">
+        <div class="ami-top">
+          <span class="ami-title" title="${title}">${title}</span>
+          <span class="ami-badge ami-badge-${m.status}">${m.status}</span>
+        </div>
+        ${m.status === 'running' ? `<div class="ami-progress"><div class="ami-progress-bar" style="width:${progress}%"></div></div>` : ''}
+        <div class="ami-meta">
+          <span>${m.id} · ${stagesDone}/${stagesTotal} stages${m.dry_run ? ' · dry' : ''}</span>
+          <span>${time}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function connectAmiSSE() {
+  if (_amiSource) _amiSource.close();
+  _amiSource = new EventSource(API + '/api/dashboard/events');
+
+  _amiSource.addEventListener('snapshot', e => {
+    const data = JSON.parse(e.data);
+    (Array.isArray(data) ? data : [data]).forEach(rec => {
+      if (rec.id) _amiMigrations[rec.id] = rec;
+    });
+    renderActivePanel();
+  });
+
+  _amiSource.addEventListener('migration_created', e => {
+    const d = JSON.parse(e.data);
+    if (d.record) _amiMigrations[d.id] = d.record;
+    renderActivePanel();
+  });
+
+  _amiSource.addEventListener('migration_started', e => {
+    const d = JSON.parse(e.data);
+    if (_amiMigrations[d.id]) _amiMigrations[d.id].status = 'running';
+    renderActivePanel();
+  });
+
+  _amiSource.addEventListener('migration_finished', e => {
+    const d = JSON.parse(e.data);
+    if (_amiMigrations[d.id]) {
+      _amiMigrations[d.id].status = d.status;
+      _amiMigrations[d.id].finished_at = new Date().toISOString();
+      if (d.status === 'completed') _amiMigrations[d.id].progress = 100;
+    }
+    renderActivePanel();
+  });
+
+  _amiSource.addEventListener('progress', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && _amiMigrations[mid]) {
+      _amiMigrations[mid].progress = d.progress;
+      _amiMigrations[mid].stage = d.stage;
+      _amiMigrations[mid].status = 'running';
+    }
+    // Don't re-render on every progress tick — handled by interval
+  });
+
+  _amiSource.addEventListener('stage_done', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && _amiMigrations[mid]) {
+      if (!_amiMigrations[mid].stages_done) _amiMigrations[mid].stages_done = [];
+      if (!_amiMigrations[mid].stages_done.includes(d.stage)) {
+        _amiMigrations[mid].stages_done.push(d.stage);
+      }
+      renderActivePanel();
+    }
+  });
+
+  _amiSource.addEventListener('migration_deleted', e => {
+    const d = JSON.parse(e.data);
+    delete _amiMigrations[d.id];
+    renderActivePanel();
+  });
+
+  _amiSource.onerror = () => {
+    // Fallback to polling
+    setTimeout(async () => {
+      try {
+        const resp = await fetch(API + '/api/migrations');
+        if (resp.ok) {
+          const list = await resp.json();
+          _amiMigrations = {};
+          list.forEach(rec => { if (rec.id) _amiMigrations[rec.id] = rec; });
+          renderActivePanel();
+        }
+      } catch(_) {}
+    }, 3000);
+  };
+}
+
+// Update running durations every second
+setInterval(() => {
+  const hasRunning = Object.values(_amiMigrations).some(m => m.status === 'running');
+  if (hasRunning) renderActivePanel();
+}, 2000);
+
+// Start the active migrations panel
+connectAmiSSE();
+</script>
+</body>
+</html>

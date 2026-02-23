@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GitLab → GitHub Migration Hub</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --orange: #d29922;
+      --red: #f85149;
+      --purple: #bc8cff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh; padding: 2rem;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    header { text-align: center; margin-bottom: 2.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
+    header h1 { font-size: 1.8rem; font-weight: 600; margin-bottom: 0.4rem; }
+    header h1 span { color: var(--accent); }
+    header p { color: var(--muted); font-size: 0.95rem; }
+    .stats-bar {
+      display: flex; justify-content: center; gap: 2.5rem; margin-top: 1rem;
+      flex-wrap: wrap;
+    }
+    .stat { text-align: center; }
+    .stat .num { font-size: 1.6rem; font-weight: 700; color: var(--accent); display: block; }
+    .stat .lbl { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+    .status-bar {
+      display: flex; justify-content: center; gap: 2rem;
+      margin: 1rem 0 0.5rem; font-size: 0.85rem;
+    }
+    .status-bar span { display: flex; align-items: center; gap: 0.4rem; color: var(--muted); }
+
+    .section-title {
+      font-size: 1.1rem; font-weight: 600; margin-bottom: 1rem; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.2rem; margin-bottom: 2.5rem;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 8px; padding: 1.4rem; transition: border-color 0.2s;
+    }
+    .card:hover { border-color: var(--accent); }
+    .card h2 {
+      font-size: 1.05rem; margin-bottom: 0.6rem;
+      display: flex; align-items: center; gap: 0.5rem;
+    }
+    .card h2 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .dot-green  { background: var(--green); }
+    .dot-orange { background: var(--orange); }
+    .dot-purple { background: var(--purple); }
+    .dot-blue   { background: var(--accent); }
+    .card p { color: var(--muted); font-size: 0.88rem; margin-bottom: 0.8rem; }
+    .card a.btn-link {
+      display: inline-block; color: var(--accent); text-decoration: none;
+      font-weight: 500; font-size: 0.92rem; padding: 0.35rem 0.8rem;
+      border: 1px solid var(--accent); border-radius: 6px; transition: background 0.2s;
+    }
+    .card a.btn-link:hover { background: rgba(88,166,255,0.12); }
+
+    table {
+      width: 100%; border-collapse: collapse; background: var(--card);
+      border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+      margin-bottom: 2.5rem;
+    }
+    th, td { text-align: left; padding: 0.7rem 1rem; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+    th { color: var(--muted); font-weight: 600; background: rgba(255,255,255,0.02); }
+    td code {
+      background: rgba(255,255,255,0.06); padding: 0.15rem 0.45rem;
+      border-radius: 4px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+      font-size: 0.85rem;
+    }
+    .badge {
+      display: inline-block; padding: 0.15rem 0.5rem;
+      border-radius: 10px; font-size: 0.78rem; font-weight: 500;
+    }
+    .badge-admin  { background: rgba(248,81,73,0.15); color: var(--red); }
+    .badge-token  { background: rgba(188,140,255,0.15); color: var(--purple); }
+    .badge-scope  { background: rgba(63,185,80,0.15); color: var(--green); }
+    .badge-win    { background: rgba(88,166,255,0.15); color: var(--accent); }
+    .badge-linux  { background: rgba(210,153,34,0.15); color: var(--orange); }
+
+    pre {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 1rem 1.2rem; overflow-x: auto; font-size: 0.85rem;
+      line-height: 1.6; color: var(--green); margin-bottom: 1rem; position: relative;
+    }
+    pre .cmt { color: var(--muted); }
+    .cli-section { margin-bottom: 2rem; }
+    .cli-section h3 { font-size: 0.95rem; color: var(--text); margin-bottom: 0.6rem; }
+
+    .grp-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 0.8rem; margin-bottom: 2.5rem;
+    }
+    .grp-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 0.9rem 1rem; font-size: 0.85rem;
+    }
+    .grp-card .grp-name { font-weight: 600; margin-bottom: 0.3rem; }
+    .grp-card .grp-meta { color: var(--muted); font-size: 0.78rem; }
+
+    footer {
+      text-align: center; color: var(--muted); font-size: 0.82rem;
+      padding-top: 1.5rem; border-top: 1px solid var(--border);
+    }
+    @media (max-width: 600px) { .stats-bar { gap: 1.2rem; } }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>GitLab CE &rarr; <span>GitHub</span> Migration Hub</h1>
+    <p>Large-scale migration demo &mdash; 10 orgs &middot; 50 sub-groups &middot; 540 repos &middot; complex CI/CD</p>
+    <div class="stats-bar">
+      <div class="stat"><span class="num">10</span><span class="lbl">Root Groups</span></div>
+      <div class="stat"><span class="num">50</span><span class="lbl">Sub-groups</span></div>
+      <div class="stat"><span class="num">540</span><span class="lbl">Repositories</span></div>
+      <div class="stat"><span class="num">540</span><span class="lbl">CI Pipelines</span></div>
+      <div class="stat"><span class="num">6</span><span class="lbl">Windows / group</span></div>
+    </div>
+    <div class="status-bar">
+      <span><span class="dot dot-green" id="gl-dot"></span> GitLab: <span id="gl-status">checking&hellip;</span></span>
+      <span><span class="dot dot-purple" id="api-dot"></span> Migration API: <span id="api-status">checking&hellip;</span></span>
+    </div>
+  </header>
+
+  <!-- ══════════ Services ══════════ -->
+  <div class="section-title">Services</div>
+  <div class="grid">
+    <div class="card">
+      <h2><span class="dot dot-green"></span> GitLab CE 14.0.12</h2>
+      <p>Source instance &mdash; 10 orgs, 50 sub-groups, 540 repos with complex CI/CD</p>
+      <a class="btn-link" href="http://localhost:8929" target="_blank">Open GitLab &rarr;</a>
+    </div>
+    <div class="card">
+      <h2><span class="dot dot-purple"></span> GitLab API v4</h2>
+      <p>REST API &mdash; test endpoints, browse groups &amp; projects</p>
+      <a class="btn-link" href="http://localhost:8929/api/v4/groups" target="_blank">Browse API &rarr;</a>
+    </div>
+    <div class="card">
+      <h2><span class="dot dot-blue"></span> Migration Console</h2>
+      <p>Run migration, watch live progress, rollback &mdash; all from the browser</p>
+      <a class="btn-link" href="/migrate.html">Open Console &rarr;</a>
+    </div>
+    <div class="card">
+      <h2><span class="dot dot-purple"></span> Migration Dashboard</h2>
+      <p>Track all migrations &mdash; active, queued, completed &amp; failed. API-triggered too.</p>
+      <a class="btn-link" href="/dashboard.html">Open Dashboard &rarr;</a>
+    </div>
+  </div>
+
+  <!-- ══════════ Credentials ══════════ -->
+  <div class="section-title">Credentials (Hardcoded for Dev)</div>
+  <table>
+    <thead><tr><th>Service</th><th>Field</th><th>Value</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>GitLab CE (UI)</td><td>Username</td><td><code>root</code></td><td><span class="badge badge-admin">admin</span></td></tr>
+      <tr><td>GitLab CE (UI)</td><td>Password</td><td><code>password123</code></td><td>Set via rails runner</td></tr>
+      <tr><td>GitLab API</td><td>Private-Token</td><td><code>idczTEweFZwLiVrunNPZ</code></td><td><span class="badge badge-token">PAT</span> api, read_repository, write_repository, read_user</td></tr>
+      <tr><td>GitLab SSH</td><td>Host</td><td><code>ssh://git@localhost:2222</code></td><td>Key-based auth</td></tr>
+      <tr><td>GitLab</td><td>URL</td><td><code>http://localhost:8929</code></td><td>From host / browser</td></tr>
+      <tr><td>Migration API</td><td>Server</td><td><code>http://localhost:5555</code></td><td>/health, /api/migrate, /api/events</td></tr>
+      <tr><td>GitHub PAT</td><td>Token</td><td><code>&larr; You supply</code></td><td><span class="badge badge-scope">repo, admin:org, workflow</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ══════════ Root Groups ══════════ -->
+  <div class="section-title">10 Root Groups (Organizations)</div>
+  <div class="grp-grid">
+    <div class="grp-card"><div class="grp-name">org-alpha</div><div class="grp-meta">Alpha Corp &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-bravo</div><div class="grp-meta">Bravo Systems &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-charlie</div><div class="grp-meta">Charlie Labs &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-delta</div><div class="grp-meta">Delta Software &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-echo</div><div class="grp-meta">Echo Networks &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-foxtrot</div><div class="grp-meta">Foxtrot Analytics &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-golf</div><div class="grp-meta">Golf Platforms &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-hotel</div><div class="grp-meta">Hotel Services &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-india</div><div class="grp-meta">India Cloud &middot; 5 sub-groups &middot; 54 repos</div></div>
+    <div class="grp-card"><div class="grp-name">org-kappa</div><div class="grp-meta">Kappa Robotics &middot; 5 sub-groups &middot; 54 repos</div></div>
+  </div>
+
+  <!-- ══════════ Sub-group Layout ══════════ -->
+  <div class="section-title">Sub-group Layout (per root group)</div>
+  <table>
+    <thead><tr><th>Sub-group</th><th>Repos</th><th>Tech Stack</th><th>OS Mix</th></tr></thead>
+    <tbody>
+      <tr><td><code>infra</code></td><td>12</td><td>Terraform, Ansible, Docker, Helm, Python, Go, Bash</td><td><span class="badge badge-linux">all Linux</span></td></tr>
+      <tr><td><code>backend</code></td><td>10</td><td>Go, Python, Java, C#/.NET</td><td><span class="badge badge-linux">7 Linux</span> <span class="badge badge-win">3 Windows</span></td></tr>
+      <tr><td><code>frontend</code></td><td>10</td><td>Node/TS, React, Vue, Playwright, Electron</td><td><span class="badge badge-linux">9 Linux</span> <span class="badge badge-win">1 Windows</span></td></tr>
+      <tr><td><code>data</code></td><td>10</td><td>Python, Scala/Spark, Java/Kafka, dbt/SQL, C#/.NET</td><td><span class="badge badge-linux">9 Linux</span> <span class="badge badge-win">1 Windows</span></td></tr>
+      <tr><td><code>devops</code></td><td>10</td><td>Python, Go, Bash, PowerShell</td><td><span class="badge badge-linux">9 Linux</span> <span class="badge badge-win">1 Windows</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ══════════ CI Complexity ══════════ -->
+  <div class="section-title">CI/CD Pipeline Complexity</div>
+  <table>
+    <thead><tr><th>Language</th><th>Stages</th><th>Key Features</th></tr></thead>
+    <tbody>
+      <tr><td>Python</td><td>lint &rarr; test &rarr; build &rarr; security &rarr; deploy</td><td>venv caching, pytest+coverage, Docker build, bandit SAST, staging+prod envs</td></tr>
+      <tr><td>Go</td><td>lint &rarr; test &rarr; build &rarr; release</td><td>golangci-lint, race detection, multi-arch matrix build, GitLab release</td></tr>
+      <tr><td>Node/TS</td><td>install &rarr; lint &rarr; test &rarr; build &rarr; deploy</td><td>npm cache, ESLint+Prettier, Jest+Playwright, preview envs, Netlify deploy</td></tr>
+      <tr><td>Java</td><td>build &rarr; test &rarr; quality &rarr; package &rarr; deploy</td><td>Maven cache, JUnit reports, SonarQube, Docker+JAR, kubectl rolling deploy</td></tr>
+      <tr><td>C#/.NET</td><td>restore &rarr; build &rarr; test &rarr; package &rarr; deploy</td><td><span class="badge badge-win">Windows</span> NuGet cache, XPlat coverage, IIS deploy via PowerShell</td></tr>
+      <tr><td>PowerShell</td><td>validate &rarr; test &rarr; build &rarr; publish</td><td><span class="badge badge-win">Windows</span> PSScriptAnalyzer, Pester 5, PSGallery publish</td></tr>
+      <tr><td>Terraform</td><td>validate &rarr; plan &rarr; apply &rarr; destroy</td><td>Backend config, fmt check, plan artifacts, manual gates, env tracking</td></tr>
+      <tr><td>Docker</td><td>lint &rarr; build &rarr; scan &rarr; push</td><td>Hadolint, DinD builds, Trivy scan, registry push</td></tr>
+      <tr><td>Scala</td><td>compile &rarr; test &rarr; package &rarr; deploy</td><td>sbt cache, assembly jar, spark-submit deploy</td></tr>
+      <tr><td>SQL/dbt</td><td>lint &rarr; test &rarr; deploy</td><td>sqlfluff, PostgreSQL service, staging+prod dbt targets</td></tr>
+      <tr><td>YAML/K8s</td><td>lint &rarr; validate &rarr; test &rarr; deploy</td><td>yamllint, kubeval, dry-run apply, namespace deploys</td></tr>
+      <tr><td>Bash</td><td>lint &rarr; test &rarr; package</td><td>ShellCheck, BATS tests, tarball artifacts</td></tr>
+    </tbody>
+  </table>
+
+  <!-- ══════════ Quick Start ══════════ -->
+  <div class="section-title">Quick Start</div>
+
+  <div class="cli-section">
+    <h3>1. Boot the stack</h3>
+    <pre><span class="cmt"># Start all services</span>
+docker compose -f gitlab-ce-traefik-docker-compose.yaml up -d
+
+<span class="cmt"># Wait ~3 min for GitLab, then:</span>
+open http://localhost:8929   <span class="cmt"># login: root / password123</span></pre>
+  </div>
+
+  <div class="cli-section">
+    <h3>2. Populate GitLab (540 repos)</h3>
+    <pre><span class="cmt"># LOCAL instance (hardcoded creds)</span>
+GITLAB_URL=http://localhost:8929 GITLAB_TOKEN=idczTEweFZwLiVrunNPZ python3 bootstrap_gitlab_ce.py
+
+<span class="cmt"># ANY external GitLab (portable)</span>
+GITLAB_URL=https://gitlab.mycompany.com GITLAB_TOKEN=glpat-xxxxx python3 bootstrap_gitlab_ce.py</pre>
+  </div>
+
+  <div class="cli-section">
+    <h3>3. Run migration</h3>
+    <pre><span class="cmt"># Web UI (recommended)</span>
+open http://localhost:9090/migrate.html
+
+<span class="cmt"># CLI dry-run</span>
+python3 -m migration_framework.cli --config config.yaml --dry-run</pre>
+  </div>
+
+  <!-- ══════════ Port Map ══════════ -->
+  <div class="section-title">Port Map</div>
+  <table>
+    <thead><tr><th>Port</th><th>Service</th><th>Protocol</th></tr></thead>
+    <tbody>
+      <tr><td><code>2222</code></td><td>GitLab SSH</td><td>SSH</td></tr>
+      <tr><td><code>5555</code></td><td>Migration API Server</td><td>HTTP</td></tr>
+      <tr><td><code>8929</code></td><td>GitLab HTTP</td><td>HTTP</td></tr>
+      <tr><td><code>9090</code></td><td>Landing page + Console</td><td>HTTP</td></tr>
+    </tbody>
+  </table>
+
+  <!-- ══════════ Migration Stages ══════════ -->
+  <div class="section-title">Migration Stages</div>
+  <table>
+    <thead><tr><th>#</th><th>Stage</th><th>CLI</th><th>Output</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Discovery (Audit)</td><td><code>--stage discovery</code></td><td><code>audit_report.json/.md</code></td></tr>
+      <tr><td>2</td><td>Users &amp; Teams</td><td><code>--stage users</code></td><td><code>identity_mapping.json</code></td></tr>
+      <tr><td>3</td><td>Repo Migration</td><td><code>--stage repos</code></td><td><code>migration_state.json</code></td></tr>
+      <tr><td>4</td><td>CI/CD Conversion</td><td><code>--stage cicd</code></td><td><code>workflows/*/ci.yml</code></td></tr>
+      <tr><td>5</td><td>Validation</td><td><code>--stage validation</code></td><td><code>validation_report.json/.md</code></td></tr>
+    </tbody>
+  </table>
+
+  <footer>GitLab CE 14.0.12 &rarr; GitHub Enterprise Migration Framework &middot; 540 repos &middot; 12 CI templates &middot; Windows + Linux</footer>
+</div>
+
+<script>
+async function checkService(url, statusEl, dotEl) {
+  try {
+    await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+    statusEl.textContent = 'UP'; statusEl.style.color = '#3fb950'; dotEl.style.background = '#3fb950';
+  } catch {
+    statusEl.textContent = 'DOWN'; statusEl.style.color = '#f85149'; dotEl.style.background = '#f85149';
+  }
+}
+function poll() {
+  checkService('http://localhost:8929', document.getElementById('gl-status'), document.getElementById('gl-dot'));
+  checkService('http://localhost:5555/health', document.getElementById('api-status'), document.getElementById('api-dot'));
+}
+poll(); setInterval(poll, 15000);
+</script>
+</body>
+</html>

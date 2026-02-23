@@ -1,0 +1,28 @@
+# GitLab CE → GitHub Migration Configuration
+# ============================================
+
+gitlab:
+  url: "http://gitlab.localhost"          # GitLab CE base URL
+  group: "migration-demo-group"           # Root group to migrate (empty = all)
+  token: "<GITLAB_PERSONAL_ACCESS_TOKEN>" # Scopes: api, read_repository
+
+github:
+  org: "my-github-org"                    # Target GitHub Organization
+  token: "<GITHUB_PAT>"                   # Scopes: repo, admin:org, workflow
+
+user_mapping:
+  # GitLab username/email → GitHub username
+  - gitlab: "root"
+    github: "gh-admin"
+  - gitlab: "user1@example.com"
+    github: "ghuser1"
+  - gitlab: "user2@example.com"
+    github: "ghuser2"
+
+options:
+  dry_run: true               # Set false for actual writes to GitHub
+  lfs: true                   # Migrate Git LFS objects
+  concurrency: 4              # Parallel repo mirrors (tune to rate limits)
+  skip_archived: false        # Skip archived GitLab projects
+
+output_dir: "output"          # Reports, workflows, and state files go here

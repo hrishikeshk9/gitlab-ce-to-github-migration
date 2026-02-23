@@ -1,0 +1,1186 @@
+"""
+REST API server for the migration UI.
+
+Provides endpoints to:
+  - POST /api/migrate              — start a migration (returns migration ID)
+  - POST /api/rollback             — delete repos/teams created on GitHub
+  - GET  /api/status               — current (legacy) migration state
+  - GET  /api/migrations           — list ALL migrations (active + history)
+  - GET  /api/migrations/<id>      — single migration detail
+  - GET  /api/migrations/<id>/events — SSE stream for a specific migration
+  - GET  /api/events               — SSE stream (global, all migrations)
+  - GET  /health                   — liveness probe
+
+Runs as a lightweight Flask-style server using only the stdlib
+(http.server + threading) so there are zero extra dependencies.
+"""
+
+import http.server
+import json
+import logging
+import os
+import queue
+import socketserver
+import threading
+import time
+import traceback
+import urllib.parse
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+import yaml
+
+# ---------------------------------------------------------------------------
+# We import our own stages so we can drive them from the API
+# ---------------------------------------------------------------------------
+from migration_framework.stages.discovery import DiscoveryStage, GitLabClient
+from migration_framework.stages.user_migration import UserMigrationStage, GitHubClient
+from migration_framework.stages.repo_migration import RepoMigrationStage
+from migration_framework.stages.cicd_migration import CICDMigrationStage
+from migration_framework.stages.validation import ValidationStage
+from migration_framework.stages.review_gate import ReviewGateStage
+
+logger = logging.getLogger("migration_api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(message)s")
+
+# ---------------------------------------------------------------------------
+# Persistence file for migration history
+# ---------------------------------------------------------------------------
+import tempfile as _tempfile
+_DATA_DIR = os.environ.get("MIGRATION_DATA_DIR", os.path.join(_tempfile.gettempdir(), "migration_data"))
+HISTORY_FILE = Path(os.environ.get("MIGRATION_HISTORY_FILE", os.path.join(_DATA_DIR, "migration_history.json")))
+_DEFAULT_OUTPUT_DIR = os.environ.get("MIGRATION_OUTPUT_DIR", os.path.join(_DATA_DIR, "output"))
+MAX_LOG = 500
+
+# ---------------------------------------------------------------------------
+# Migration Registry — tracks ALL migrations (active + historical)
+# ---------------------------------------------------------------------------
+_lock = threading.Lock()
+
+# Dict of migration_id -> migration record
+_migrations: dict[str, dict] = {}
+
+# Resume events — keyed by migration_id, set when human clicks "Resume"
+_resume_events: dict[str, threading.Event] = {}
+
+# Stop events — keyed by migration_id, set when user clicks "Stop"
+_stop_events: dict[str, threading.Event] = {}
+
+# Legacy single-state (kept for backward compat with migrate.html)
+_migration_state = {
+    "running": False,
+    "stage": None,
+    "progress": 0,
+    "stages_done": [],
+    "stages_skipped": [],
+    "stages_total": ["discovery", "users", "repos", "cicd", "validation"],
+    "log": [],
+    "error": None,
+    "config": None,
+    "migrated_repos": [],
+    "migrated_teams": [],
+}
+
+# SSE subscribers — global (all events)
+_sse_global_subscribers: list[queue.Queue] = []
+# SSE subscribers per migration id
+_sse_migration_subscribers: dict[str, list[queue.Queue]] = {}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _new_migration(body: dict) -> dict:
+    """Create a new migration record and register it."""
+    mid = str(uuid.uuid4())[:8]
+    dest_type = body.get("github_dest_type", "org")
+    gh_target = body.get("github_org", "") or body.get("github_username", "")
+    record = {
+        "id": mid,
+        "status": "queued",         # queued | running | completed | failed | cancelled
+        "source": body.get("gitlab_url", "http://localhost:8929"),
+        "source_group": body.get("gitlab_group", "(all)"),
+        "target": gh_target,
+        "target_type": dest_type,
+        "dry_run": body.get("dry_run", False),
+        "stages_requested": body.get("stages", ALL_STAGES) or ALL_STAGES,
+        "stages_done": [],
+        "stages_skipped": [],
+        "stage": None,
+        "progress": 0,
+        "log": [],
+        "error": None,
+        "created_at": _now_iso(),
+        "started_at": None,
+        "finished_at": None,
+        "migrated_repos": [],
+        "migrated_teams": [],
+    }
+    with _lock:
+        _migrations[mid] = record
+        _sse_migration_subscribers[mid] = []
+    _save_history()
+    _emit_global("migration_created", {"id": mid, "record": _safe_record(record)})
+    return record
+
+
+def _safe_record(rec: dict) -> dict:
+    """Return a copy safe for JSON serialization (no config/tokens)."""
+    r = dict(rec)
+    r.pop("config", None)
+    r.pop("_body", None)
+    return r
+
+
+def _save_history():
+    """Persist migration registry to disk (JSON file)."""
+    try:
+        with _lock:
+            data = []
+            for rec in _migrations.values():
+                data.append(_safe_record(rec))
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HISTORY_FILE.write_text(json.dumps(data, indent=2))
+    except Exception as exc:
+        logger.warning("Failed to save history: %s", exc)
+
+
+def _load_history():
+    """Load migration history from disk on startup."""
+    if not HISTORY_FILE.exists():
+        return
+    try:
+        data = json.loads(HISTORY_FILE.read_text())
+        with _lock:
+            for rec in data:
+                mid = rec.get("id")
+                if mid and mid not in _migrations:
+                    # Don't restore as 'running' or 'awaiting_review' — set to failed if it was active
+                    if rec.get("status") in ("running", "awaiting_review"):
+                        rec["status"] = "failed"
+                        rec["error"] = "Server restarted during migration"
+                        rec["finished_at"] = _now_iso()
+                    _migrations[mid] = rec
+                    _sse_migration_subscribers.setdefault(mid, [])
+        logger.info("Loaded %d migrations from history", len(data))
+    except Exception as exc:
+        logger.warning("Failed to load history: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# SSE emit helpers
+# ---------------------------------------------------------------------------
+
+def _emit_global(event: str, data: dict | str):
+    """Push an SSE event to all global subscribers."""
+    payload = data if isinstance(data, str) else json.dumps(data)
+    msg = f"event: {event}\ndata: {payload}\n\n"
+    dead = []
+    for q in _sse_global_subscribers:
+        try:
+            q.put_nowait(msg)
+        except queue.Full:
+            dead.append(q)
+    for q in dead:
+        try:
+            _sse_global_subscribers.remove(q)
+        except ValueError:
+            pass
+
+
+def _emit_migration(mid: str, event: str, data: dict | str):
+    """Push an SSE event to subscribers of a specific migration + global."""
+    payload = data if isinstance(data, str) else json.dumps(data)
+    msg = f"event: {event}\ndata: {payload}\n\n"
+
+    # Per-migration subscribers
+    subs = _sse_migration_subscribers.get(mid, [])
+    dead = []
+    for q in subs:
+        try:
+            q.put_nowait(msg)
+        except queue.Full:
+            dead.append(q)
+    for q in dead:
+        try:
+            subs.remove(q)
+        except ValueError:
+            pass
+
+    # Also push to global with migration id
+    if isinstance(data, str):
+        global_data = json.dumps({"migration_id": mid, "inner": data})
+    else:
+        gd = dict(data)
+        gd["migration_id"] = mid
+        global_data = json.dumps(gd)
+    global_msg = f"event: {event}\ndata: {global_data}\n\n"
+    dead = []
+    for q in _sse_global_subscribers:
+        try:
+            q.put_nowait(global_msg)
+        except queue.Full:
+            dead.append(q)
+    for q in dead:
+        try:
+            _sse_global_subscribers.remove(q)
+        except ValueError:
+            pass
+
+
+# Legacy emit for backward compat (migrate.html uses /api/events)
+_sse_legacy_subscribers: list[queue.Queue] = []
+
+
+def _emit_legacy(event: str, data: dict | str):
+    payload = data if isinstance(data, str) else json.dumps(data)
+    msg = f"event: {event}\ndata: {payload}\n\n"
+    dead = []
+    for q in _sse_legacy_subscribers:
+        try:
+            q.put_nowait(msg)
+        except queue.Full:
+            dead.append(q)
+    for q in dead:
+        try:
+            _sse_legacy_subscribers.remove(q)
+        except ValueError:
+            pass
+
+
+def _emit(event: str, data: dict | str):
+    """Push to legacy subscribers (backward compat)."""
+    _emit_legacy(event, data)
+
+
+# ---------------------------------------------------------------------------
+# Per-migration helpers (log, progress, stage_done)
+# ---------------------------------------------------------------------------
+
+def _mig_log(mid: str, line: str):
+    with _lock:
+        rec = _migrations.get(mid)
+        if rec:
+            rec["log"].append(line)
+            if len(rec["log"]) > MAX_LOG:
+                rec["log"] = rec["log"][-MAX_LOG:]
+        # legacy compat
+        _migration_state["log"].append(line)
+        if len(_migration_state["log"]) > MAX_LOG:
+            _migration_state["log"] = _migration_state["log"][-MAX_LOG:]
+    _emit_migration(mid, "log", {"message": line})
+    _emit("log", {"message": line})
+
+
+def _mig_set_progress(mid: str, stage: str, pct: int):
+    with _lock:
+        rec = _migrations.get(mid)
+        if rec:
+            rec["stage"] = stage
+            rec["progress"] = pct
+        _migration_state["stage"] = stage
+        _migration_state["progress"] = pct
+    _emit_migration(mid, "progress", {"stage": stage, "progress": pct})
+    _emit("progress", {"stage": stage, "progress": pct})
+
+
+def _mig_set_stage_done(mid: str, stage: str):
+    with _lock:
+        rec = _migrations.get(mid)
+        if rec and stage not in rec["stages_done"]:
+            rec["stages_done"].append(stage)
+        if stage not in _migration_state["stages_done"]:
+            _migration_state["stages_done"].append(stage)
+    _emit_migration(mid, "stage_done", {"stage": stage})
+    _emit("stage_done", {"stage": stage})
+    _save_history()
+
+
+# ---------------------------------------------------------------------------
+# Build a MigrationConfig-like dict from form inputs
+# ---------------------------------------------------------------------------
+
+ALL_STAGES = ["discovery", "users", "repos", "cicd", "validation"]
+# review_gate is auto-injected; not listed in ALL_STAGES so users don't manually select it
+
+
+def _build_config(body: dict) -> dict:
+    dest_type = body.get("github_dest_type", "org")  # 'org' | 'personal'
+    gitlab_url = body.get("gitlab_url", "http://localhost:8929").rstrip("/")
+    return {
+        "gitlab": {
+            "url": gitlab_url,
+            "group": body.get("gitlab_group", ""),
+            "token": body.get("gitlab_token", ""),
+        },
+        "github": {
+            "org": body.get("github_org", ""),
+            "token": body.get("github_token", ""),
+            "dest_type": dest_type,           # 'org' or 'personal'
+            "username": body.get("github_username", ""),
+        },
+        "user_mapping": [
+            {"gitlab": body.get("gitlab_username", "root"),
+             "github": body.get("github_username", "")}
+        ],
+        "options": {
+            "dry_run": body.get("dry_run", False),
+            "lfs": True,
+            "concurrency": 4,
+            "skip_archived": False,
+        },
+        "output_dir": _DEFAULT_OUTPUT_DIR,  # overridden per-migration in _run_migration
+    }
+
+
+class _DictConfig:
+    """Minimal MigrationConfig work-alike backed by a plain dict."""
+    def __init__(self, data: dict):
+        self.data = data
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+    def __getitem__(self, key):
+        return self.data[key]
+    def __contains__(self, key):
+        return key in self.data
+
+
+# ---------------------------------------------------------------------------
+# Migration runner (runs in a background thread)
+# ---------------------------------------------------------------------------
+
+def _run_migration(mid: str, body: dict):
+    cfg_dict = _build_config(body)
+    cfg = _DictConfig(cfg_dict)
+
+    # Determine which stages to run (from UI checkboxes)
+    requested_stages = body.get("stages", ALL_STAGES)
+    if not requested_stages:
+        requested_stages = ALL_STAGES
+    # Validate stage names
+    requested_stages = [s for s in requested_stages if s in ALL_STAGES]
+
+    with _lock:
+        rec = _migrations.get(mid)
+        if rec:
+            rec["status"] = "running"
+            rec["started_at"] = _now_iso()
+            rec["stages_requested"] = requested_stages
+            rec["config"] = cfg_dict
+
+        # Legacy compat
+        _migration_state["running"] = True
+        _migration_state["stage"] = None
+        _migration_state["progress"] = 0
+        _migration_state["stages_done"] = []
+        _migration_state["stages_skipped"] = []
+        _migration_state["stages_total"] = requested_stages
+        _migration_state["log"] = []
+        _migration_state["error"] = None
+        _migration_state["config"] = cfg_dict
+        _migration_state["migrated_repos"] = []
+        _migration_state["migrated_teams"] = []
+
+    _emit_global("migration_started", {"id": mid})
+    _save_history()
+
+    # Each migration gets its own output directory to avoid collisions
+    output_dir = Path(cfg_dict["output_dir"]) / mid
+    cfg_dict["output_dir"] = str(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create a resume event for this migration (reuse if already present)
+    resume_event = _resume_events.get(mid) or threading.Event()
+    _resume_events[mid] = resume_event
+
+    # Create a stop event for this migration (reuse if already present)
+    stop_event = _stop_events.get(mid) or threading.Event()
+    _stop_events[mid] = stop_event
+
+    all_stage_defs = [
+        ("discovery",    DiscoveryStage),
+        ("users",        UserMigrationStage),
+        ("repos",        RepoMigrationStage),
+        ("cicd",         CICDMigrationStage),
+        ("validation",   ValidationStage),
+        ("review_gate",  ReviewGateStage),
+    ]
+
+    # Filter to only requested stages, preserving order
+    # review_gate is auto-included if validation or cicd is in the list
+    auto_review = any(s in requested_stages for s in ("cicd", "validation"))
+    stages = []
+    for n, c in all_stage_defs:
+        if n == "review_gate":
+            if auto_review:
+                stages.append((n, c))
+            continue
+        if n in requested_stages:
+            stages.append((n, c))
+
+    skipped = [n for n, _ in all_stage_defs if n not in [s[0] for s in stages]]
+
+    # Emit skipped stages so UI can mark them
+    for s in skipped:
+        _emit_migration(mid, "stage_skipped", {"stage": s})
+        _emit("stage_skipped", {"stage": s})
+        with _lock:
+            if rec:
+                rec["stages_skipped"].append(s)
+            _migration_state["stages_skipped"].append(s)
+
+    dest_type = cfg_dict.get("github", {}).get("dest_type", "org")
+    _mig_log(mid, f"▶ GitHub destination: {dest_type}")
+    _mig_log(mid, f"▶ Stages to run: {', '.join(s[0] for s in stages)} | Skipped: {', '.join(skipped) or 'none'}")
+
+    total = len(stages)
+
+    try:
+        for idx, (name, cls) in enumerate(stages):
+            # ── CHECK STOP before each stage ──
+            if stop_event.is_set():
+                _mig_log(mid, "⏹ Migration stopped by user")
+                with _lock:
+                    if rec and rec.get("status") != "cancelled":
+                        rec["status"] = "cancelled"
+                        rec["finished_at"] = _now_iso()
+                    _migration_state["running"] = False
+                return
+
+            base_pct = int((idx / total) * 100)
+            _mig_set_progress(mid, name, base_pct)
+            _mig_log(mid, f"▶ Starting stage: {name}")
+
+            stage_obj = cls(cfg)
+            ok = stage_obj.execute()
+
+            # ── CHECK STOP after stage completes ──
+            if stop_event.is_set():
+                _mig_log(mid, f"⏹ Migration stopped after stage '{name}'")
+                with _lock:
+                    if rec and rec.get("status") != "cancelled":
+                        rec["status"] = "cancelled"
+                        rec["finished_at"] = _now_iso()
+                    _migration_state["running"] = False
+                return
+
+            if not ok:
+                _mig_log(mid, f"✗ Stage {name} failed")
+                with _lock:
+                    if rec:
+                        rec["error"] = f"Stage '{name}' failed"
+                        rec["status"] = "failed"
+                        rec["finished_at"] = _now_iso()
+                    _migration_state["error"] = f"Stage '{name}' failed"
+                    _migration_state["running"] = False
+                _emit_migration(mid, "error", {"stage": name, "message": f"Stage '{name}' failed"})
+                _emit("error", {"stage": name, "message": f"Stage '{name}' failed"})
+                _emit_global("migration_finished", {"id": mid, "status": "failed"})
+                _save_history()
+                return
+
+            _mig_set_stage_done(mid, name)
+            done_pct = int(((idx + 1) / total) * 100)
+            _mig_set_progress(mid, name, done_pct)
+            _mig_log(mid, f"✓ Stage {name} complete ({done_pct}%)")
+
+            # After discovery, capture repo list for rollback tracking
+            if name == "discovery":
+                audit_path = output_dir / "audit_report.json"
+                if audit_path.exists():
+                    audit = json.loads(audit_path.read_text())
+                    from migration_framework.stages.repo_migration import _github_repo_name
+                    repos = [_github_repo_name(p) for p in audit.get("projects", [])]
+                    teams = [g.get("full_path", g["path"]).replace("/", "-").lower()
+                             for g in audit.get("groups", [])]
+                    with _lock:
+                        if rec:
+                            rec["migrated_repos"] = repos
+                            rec["migrated_teams"] = teams
+                        _migration_state["migrated_repos"] = repos
+                        _migration_state["migrated_teams"] = teams
+
+            # ──────────────────────────────────────────────────────────
+            # PAUSE after review_gate — wait for human to click Resume
+            # ──────────────────────────────────────────────────────────
+            if name == "review_gate":
+                csv_path = output_dir / "migration_review.csv"
+                _mig_log(mid, f"⏸ Migration paused — review CSV at: {csv_path}")
+                _mig_log(mid, "⏸ Download the CSV, review each repo, then click Resume in the dashboard")
+                with _lock:
+                    if rec:
+                        rec["status"] = "awaiting_review"
+                        rec["review_csv_path"] = str(csv_path)
+                _emit_migration(mid, "awaiting_review", {
+                    "message": "Review CSV generated — migration paused for human validation",
+                    "csv_path": str(csv_path),
+                })
+                _emit_global("migration_paused", {"id": mid, "status": "awaiting_review"})
+                _save_history()
+
+                # Block until resume signal OR stop signal
+                logger.info("[Migration %s] Waiting for human review …", mid)
+                while not resume_event.is_set():
+                    if stop_event.is_set():
+                        _mig_log(mid, "⏹ Migration stopped during review")
+                        with _lock:
+                            if rec and rec.get("status") != "cancelled":
+                                rec["status"] = "cancelled"
+                                rec["finished_at"] = _now_iso()
+                            _migration_state["running"] = False
+                        return
+                    resume_event.wait(timeout=0.5)  # poll every 500ms
+                logger.info("[Migration %s] Resumed by human", mid)
+
+                _mig_log(mid, "▶ Migration resumed after human review")
+                with _lock:
+                    if rec:
+                        rec["status"] = "running"
+                _emit_migration(mid, "resumed", {"message": "Migration resumed"})
+                _emit_global("migration_resumed", {"id": mid, "status": "running"})
+                _save_history()
+
+        # Don't mark completed if already cancelled by stop
+        if not stop_event.is_set():
+            _mig_log(mid, "✓ All stages complete!")
+            with _lock:
+                if rec:
+                    rec["status"] = "completed"
+                    rec["progress"] = 100
+                    rec["finished_at"] = _now_iso()
+            _emit_migration(mid, "done", {"message": "Migration finished successfully"})
+            _emit("done", {"message": "Migration finished successfully"})
+            _emit_global("migration_finished", {"id": mid, "status": "completed"})
+
+    except Exception as exc:
+        # Don't overwrite cancelled status with failed
+        if stop_event.is_set():
+            logger.info("[Migration %s] Exception during stop (expected): %s", mid, exc)
+            return
+        tb = traceback.format_exc()
+        _mig_log(mid, f"✗ Exception: {exc}")
+        logger.error(tb)
+        with _lock:
+            if rec:
+                rec["error"] = str(exc)
+                rec["status"] = "failed"
+                rec["finished_at"] = _now_iso()
+            _migration_state["error"] = str(exc)
+        _emit_migration(mid, "error", {"stage": (rec or {}).get("stage"), "message": str(exc)})
+        _emit("error", {"stage": _migration_state.get("stage"), "message": str(exc)})
+        _emit_global("migration_finished", {"id": mid, "status": "failed"})
+    finally:
+        with _lock:
+            _migration_state["running"] = False
+        _resume_events.pop(mid, None)
+        _stop_events.pop(mid, None)
+        _save_history()
+
+
+# ---------------------------------------------------------------------------
+# Rollback runner (runs in a background thread)
+# ---------------------------------------------------------------------------
+
+def _run_rollback(mid: str, body: dict):
+    with _lock:
+        rec = _migrations.get(mid)
+        if rec:
+            rec["status"] = "running"
+            rec["started_at"] = _now_iso()
+            rec["stage"] = "rollback"
+
+        _migration_state["running"] = True
+        _migration_state["stage"] = "rollback"
+        _migration_state["progress"] = 0
+        _migration_state["error"] = None
+        cfg_dict = _migration_state.get("config")
+        repos = list(_migration_state.get("migrated_repos", []))
+        teams = list(_migration_state.get("migrated_teams", []))
+
+    _emit_global("migration_started", {"id": mid})
+    _save_history()
+
+    # Allow override from body
+    gh_org = body.get("github_org", "") or (cfg_dict or {}).get("github", {}).get("org", "")
+    gh_token = body.get("github_token", "") or (cfg_dict or {}).get("github", {}).get("token", "")
+    dest_type = body.get("github_dest_type", "") or (cfg_dict or {}).get("github", {}).get("dest_type", "org")
+    gh_username = body.get("github_username", "") or (cfg_dict or {}).get("github", {}).get("username", "")
+
+    # For personal accounts, the "owner" is the username
+    gh_owner = gh_username if dest_type == "personal" else gh_org
+
+    if not gh_owner or not gh_token:
+        _mig_log(mid, "✗ Rollback failed: missing GitHub owner/token")
+        with _lock:
+            if rec:
+                rec["status"] = "failed"
+                rec["error"] = "Missing GitHub credentials for rollback"
+                rec["finished_at"] = _now_iso()
+            _migration_state["running"] = False
+            _migration_state["error"] = "Missing GitHub credentials for rollback"
+        _emit("error", {"stage": "rollback", "message": "Missing GitHub credentials"})
+        _emit_global("migration_finished", {"id": mid, "status": "failed"})
+        _save_history()
+        return
+
+    session = requests.Session()
+    session.headers.update({
+        "Authorization": f"token {gh_token}",
+        "Accept": "application/vnd.github+json",
+    })
+
+    total_items = len(repos) + len(teams)
+    done = 0
+
+    _mig_log(mid, f"▶ Rollback: deleting {len(repos)} repos and {len(teams)} teams from {gh_owner} ({dest_type})")
+
+    try:
+        # Delete repos
+        for repo in repos:
+            _mig_log(mid, f"  Deleting repo {gh_owner}/{repo} …")
+            resp = session.delete(f"https://api.github.com/repos/{gh_owner}/{repo}")
+            if resp.status_code in (204, 404):
+                _mig_log(mid, f"  ✓ {repo} deleted" if resp.status_code == 204 else f"  ⊘ {repo} not found (already gone)")
+            else:
+                _mig_log(mid, f"  ✗ {repo} delete failed: {resp.status_code} {resp.text[:200]}")
+            done += 1
+            pct = int((done / max(total_items, 1)) * 100)
+            _mig_set_progress(mid, "rollback", pct)
+
+        # Delete teams (org mode only — personal accounts don't have teams)
+        if dest_type == "org":
+            for team_slug in teams:
+                _mig_log(mid, f"  Deleting team {team_slug} …")
+                resp = session.delete(f"https://api.github.com/orgs/{gh_org}/teams/{team_slug}")
+                if resp.status_code in (204, 404):
+                    _mig_log(mid, f"  ✓ {team_slug} deleted" if resp.status_code == 204 else f"  ⊘ {team_slug} not found")
+                else:
+                    _mig_log(mid, f"  ✗ {team_slug} delete failed: {resp.status_code} {resp.text[:200]}")
+                done += 1
+                pct = int((done / max(total_items, 1)) * 100)
+                _mig_set_progress(mid, "rollback", pct)
+        else:
+            _mig_log(mid, "  ▷ Skipping team deletion (personal account)")
+
+        # Clean output dir
+        output_dir = Path((cfg_dict or {}).get("output_dir", _DEFAULT_OUTPUT_DIR))
+        if output_dir.exists():
+            import shutil
+            shutil.rmtree(output_dir, ignore_errors=True)
+            _mig_log(mid, f"  ✓ Cleaned output directory {output_dir}")
+
+        with _lock:
+            if rec:
+                rec["status"] = "completed"
+                rec["progress"] = 100
+                rec["finished_at"] = _now_iso()
+            _migration_state["migrated_repos"] = []
+            _migration_state["migrated_teams"] = []
+            _migration_state["stages_done"] = []
+
+        _mig_log(mid, "✓ Rollback complete!")
+        _emit("done", {"message": "Rollback finished"})
+        _emit_global("migration_finished", {"id": mid, "status": "completed"})
+
+    except Exception as exc:
+        _mig_log(mid, f"✗ Rollback exception: {exc}")
+        with _lock:
+            if rec:
+                rec["error"] = str(exc)
+                rec["status"] = "failed"
+                rec["finished_at"] = _now_iso()
+            _migration_state["error"] = str(exc)
+        _emit("error", {"stage": "rollback", "message": str(exc)})
+        _emit_global("migration_finished", {"id": mid, "status": "failed"})
+    finally:
+        with _lock:
+            _migration_state["running"] = False
+        _save_history()
+
+
+# ---------------------------------------------------------------------------
+# HTTP request handler
+# ---------------------------------------------------------------------------
+
+class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
+
+    def log_message(self, fmt, *args):
+        logger.debug(fmt, *args)
+
+    # ----- helpers -----
+
+    def _send_json(self, data: dict | list, status: int = 200):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", 0))
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw)
+
+    # ----- CORS preflight -----
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    # ----- routes -----
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/")
+
+        if path == "/health":
+            self._send_json({"ok": True})
+
+        elif path == "/api/status":
+            # Legacy endpoint for backward compat (migrate.html)
+            with _lock:
+                snap = dict(_migration_state)
+                snap.pop("config", None)
+            self._send_json(snap)
+
+        elif path == "/api/events":
+            # Legacy SSE endpoint (migrate.html)
+            self._handle_sse_legacy()
+
+        elif path == "/api/migrations":
+            self._handle_list_migrations()
+
+        elif path.startswith("/api/migrations/"):
+            parts = path.split("/")
+            # /api/migrations/<id>
+            if len(parts) == 4:
+                self._handle_get_migration(parts[3])
+            # /api/migrations/<id>/events
+            elif len(parts) == 5 and parts[4] == "events":
+                self._handle_sse_migration(parts[3])
+            # /api/migrations/<id>/review-csv
+            elif len(parts) == 5 and parts[4] == "review-csv":
+                self._handle_review_csv(parts[3])
+            else:
+                self._send_json({"error": "not found"}, 404)
+
+        elif path == "/api/dashboard/events":
+            self._handle_sse_global()
+
+        else:
+            self._send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/")
+
+        if path == "/api/migrate":
+            self._handle_migrate()
+        elif path == "/api/rollback":
+            self._handle_rollback()
+        elif path.startswith("/api/migrations/"):
+            parts = path.split("/")
+            # POST /api/migrations/<id>/resume
+            if len(parts) == 5 and parts[4] == "resume":
+                self._handle_resume(parts[3])
+            # POST /api/migrations/<id>/stop
+            elif len(parts) == 5 and parts[4] == "stop":
+                self._handle_stop(parts[3])
+            # POST /api/migrations/<id>/upload-csv
+            elif len(parts) == 5 and parts[4] == "upload-csv":
+                self._handle_upload_csv(parts[3])
+            else:
+                self._send_json({"error": "not found"}, 404)
+        else:
+            self._send_json({"error": "not found"}, 404)
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/")
+
+        # DELETE /api/migrations/<id> — remove from history
+        if path.startswith("/api/migrations/"):
+            parts = path.split("/")
+            if len(parts) == 4:
+                mid = parts[3]
+                with _lock:
+                    rec = _migrations.get(mid)
+                    if not rec:
+                        self._send_json({"error": "not found"}, 404)
+                        return
+                    if rec.get("status") in ("running", "awaiting_review"):
+                        self._send_json({"error": "Cannot delete an active migration — stop it first"}, 409)
+                        return
+                    del _migrations[mid]
+                    _sse_migration_subscribers.pop(mid, None)
+                _save_history()
+                _emit_global("migration_deleted", {"id": mid})
+                self._send_json({"ok": True, "message": f"Migration {mid} deleted"})
+            else:
+                self._send_json({"error": "not found"}, 404)
+        else:
+            self._send_json({"error": "not found"}, 404)
+
+    # ----- SSE streams -----
+
+    def _handle_sse_legacy(self):
+        """Legacy SSE stream for migrate.html backward compat."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q: queue.Queue = queue.Queue(maxsize=200)
+        _sse_legacy_subscribers.append(q)
+
+        # Send current state as initial snapshot
+        with _lock:
+            snap = dict(_migration_state)
+            snap.pop("config", None)
+        self.wfile.write(f"event: snapshot\ndata: {json.dumps(snap)}\n\n".encode())
+        self.wfile.flush()
+
+        try:
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    self.wfile.write(msg.encode())
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                _sse_legacy_subscribers.remove(q)
+            except ValueError:
+                pass
+
+    def _handle_sse_global(self):
+        """Global SSE stream for the dashboard — all migration events."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q: queue.Queue = queue.Queue(maxsize=500)
+        _sse_global_subscribers.append(q)
+
+        # Send full snapshot of all migrations
+        with _lock:
+            all_recs = [_safe_record(r) for r in _migrations.values()]
+        self.wfile.write(f"event: snapshot\ndata: {json.dumps(all_recs)}\n\n".encode())
+        self.wfile.flush()
+
+        try:
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    self.wfile.write(msg.encode())
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                _sse_global_subscribers.remove(q)
+            except ValueError:
+                pass
+
+    def _handle_sse_migration(self, mid: str):
+        """SSE stream for a single migration."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            subs = _sse_migration_subscribers.setdefault(mid, [])
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q: queue.Queue = queue.Queue(maxsize=200)
+        subs.append(q)
+
+        # Send current record as snapshot
+        with _lock:
+            snap = _safe_record(rec)
+        self.wfile.write(f"event: snapshot\ndata: {json.dumps(snap)}\n\n".encode())
+        self.wfile.flush()
+
+        try:
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    self.wfile.write(msg.encode())
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                subs.remove(q)
+            except ValueError:
+                pass
+
+    # ----- list / get migrations -----
+
+    def _handle_list_migrations(self):
+        with _lock:
+            recs = [_safe_record(r) for r in _migrations.values()]
+        # Sort: running first, then by created_at descending
+        status_order = {"running": 0, "awaiting_review": 1, "queued": 2, "failed": 3, "completed": 4, "cancelled": 5}
+        recs.sort(key=lambda r: (status_order.get(r.get("status", ""), 9), r.get("created_at", "")),
+                  reverse=False)
+        # Re-sort: running first, then newest first within each status group
+        recs.sort(key=lambda r: (status_order.get(r.get("status", ""), 9),
+                                 "" if r.get("status") == "running" else r.get("created_at", "")))
+        self._send_json(recs)
+
+    def _handle_get_migration(self, mid: str):
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            self._send_json(_safe_record(rec))
+
+    # ----- review-csv download -----
+
+    def _handle_review_csv(self, mid: str):
+        """Serve the migration_review.csv for download."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            csv_path = rec.get("review_csv_path", "")
+
+        if not csv_path:
+            # Try default location
+            cfg = rec.get("config", {})
+            output_dir = cfg.get("output_dir", os.path.join(_DEFAULT_OUTPUT_DIR, mid))
+            csv_path = str(Path(output_dir) / "migration_review.csv")
+
+        csv_file = Path(csv_path)
+        if not csv_file.exists():
+            self._send_json({"error": "Review CSV not yet generated"}, 404)
+            return
+
+        body = csv_file.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv")
+        self.send_header("Content-Disposition", f'attachment; filename="migration_review_{mid}.csv"')
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ----- upload reviewed CSV -----
+
+    def _handle_upload_csv(self, mid: str):
+        """Accept an uploaded (edited) review CSV and store it alongside the original."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            if rec.get("status") != "awaiting_review":
+                self._send_json({
+                    "error": f"Upload only allowed during awaiting_review (status={rec.get('status')})"
+                }, 409)
+                return
+
+        # Read the request body
+        content_length = int(self.headers.get("Content-Length", 0))
+        if content_length == 0:
+            self._send_json({"error": "Empty body — attach CSV file content"}, 400)
+            return
+
+        body = self.rfile.read(content_length)
+
+        # Determine output directory
+        cfg = rec.get("config", {})
+        output_dir = Path(cfg.get("output_dir", os.path.join(_DEFAULT_OUTPUT_DIR, mid)))
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # Save as migration_review_updated.csv
+        updated_path = output_dir / "migration_review_updated.csv"
+        updated_path.write_bytes(body)
+
+        # Also store path in record
+        with _lock:
+            if rec:
+                rec["review_csv_updated_path"] = str(updated_path)
+        _save_history()
+
+        _mig_log(mid, f"\u2713 Updated review CSV uploaded ({len(body)} bytes)")
+        _emit_migration(mid, "csv_uploaded", {"message": "Updated CSV uploaded", "path": str(updated_path)})
+
+        logger.info("[Migration %s] Updated review CSV saved to %s (%d bytes)", mid, updated_path, len(body))
+        self._send_json({"ok": True, "message": "Review CSV uploaded", "path": str(updated_path)})
+
+    # ----- resume -----
+
+    def _handle_resume(self, mid: str):
+        """Resume a migration that is awaiting human review."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            if rec.get("status") != "awaiting_review":
+                self._send_json({
+                    "error": f"Migration is not awaiting review (status={rec.get('status')})"
+                }, 409)
+                return
+
+        evt = _resume_events.get(mid)
+        if not evt:
+            self._send_json({"error": "No resume event found — migration may have already finished"}, 409)
+            return
+
+        evt.set()  # unblock the migration thread
+        self._send_json({"ok": True, "message": f"Migration {mid} resumed"})
+
+    # ----- stop -----
+
+    def _handle_stop(self, mid: str):
+        """Stop a running or awaiting_review migration."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            status = rec.get("status")
+            if status not in ("running", "awaiting_review"):
+                self._send_json({
+                    "error": f"Migration is not stoppable (status={status})"
+                }, 409)
+                return
+
+        evt = _stop_events.get(mid)
+        if not evt:
+            self._send_json({"error": "No stop event found — migration may have already finished"}, 409)
+            return
+
+        evt.set()  # signal the migration thread to stop
+
+        # Immediately mark as cancelled so the UI updates right away
+        with _lock:
+            rec = _migrations.get(mid)
+            if rec:
+                rec["status"] = "cancelled"
+                rec["finished_at"] = _now_iso()
+            _migration_state["running"] = False
+        _mig_log(mid, "⏹ Migration stopped by user")
+        _emit_migration(mid, "stopped", {"message": "Migration stopped by user"})
+        _emit_global("migration_finished", {"id": mid, "status": "cancelled"})
+        _save_history()
+        self._send_json({"ok": True, "message": f"Migration {mid} stopped"})
+
+    # ----- migrate -----
+
+    def _handle_migrate(self):
+        body = self._read_body()
+
+        # basic validation — in dry-run mode, only GitLab token is needed
+        if body.get("dry_run"):
+            required = ["gitlab_token"]
+        else:
+            dest_type = body.get("github_dest_type", "org")
+            if dest_type == "personal":
+                required = ["gitlab_token", "github_token", "github_username"]
+            else:
+                required = ["gitlab_token", "github_token", "github_org"]
+        missing = [k for k in required if not body.get(k)]
+        if missing:
+            self._send_json({"error": f"Missing fields: {', '.join(missing)}"}, 400)
+            return
+
+        # Validate stages if provided
+        requested_stages = body.get("stages", [])
+        if requested_stages and not any(s in ALL_STAGES for s in requested_stages):
+            self._send_json({"error": "No valid stages selected"}, 400)
+            return
+
+        # Register the migration
+        record = _new_migration(body)
+        mid = record["id"]
+
+        t = threading.Thread(target=_run_migration, args=(mid, body), daemon=True)
+        t.start()
+        self._send_json({"ok": True, "message": "Migration started", "migration_id": mid})
+
+    # ----- rollback -----
+
+    def _handle_rollback(self):
+        with _lock:
+            if _migration_state["running"]:
+                self._send_json({"error": "Operation already running"}, 409)
+                return
+
+        body = self._read_body()
+
+        # Register rollback as a migration with type info
+        body.setdefault("stages", ["rollback"])
+        body.setdefault("gitlab_url", "rollback")
+        body.setdefault("gitlab_group", "rollback")
+        record = _new_migration(body)
+        mid = record["id"]
+        with _lock:
+            record["source"] = "rollback"
+            record["source_group"] = "rollback"
+
+        t = threading.Thread(target=_run_rollback, args=(mid, body), daemon=True)
+        t.start()
+        self._send_json({"ok": True, "message": "Rollback started", "migration_id": mid})
+
+
+# ---------------------------------------------------------------------------
+# Threaded TCP server (reuse address to avoid port-in-use on restart)
+# ---------------------------------------------------------------------------
+
+class _ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def serve(host: str = "0.0.0.0", port: int = 5555):
+    _load_history()
+    server = _ThreadedServer((host, port), MigrationAPIHandler)
+    logger.info("Migration API listening on %s:%d", host, port)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("Shutting down …")
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    serve()

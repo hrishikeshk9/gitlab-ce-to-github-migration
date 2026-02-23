@@ -1,0 +1,51 @@
+services:
+  gitlab-ce:
+    image: gitlab/gitlab-ce:14.0.12-ce.0
+    container_name: gitlab-ce
+    restart: always
+    hostname: 'gitlab-ce'
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://localhost:8929'
+        gitlab_rails['initial_root_password'] = 'password123'
+        nginx['listen_port'] = 80
+    ports:
+      - '2222:22'
+      - '8929:80'
+    volumes:
+      - ./gitlab-data:/var/opt/gitlab
+      - ./gitlab-logs:/var/log/gitlab
+      - ./gitlab-config:/etc/gitlab
+
+  init-gitlab:
+    image: python:3.11-slim
+    container_name: init-gitlab
+    depends_on:
+      - gitlab-ce
+    volumes:
+      - ./bootstrap_gitlab_ce.py:/bootstrap_gitlab_ce.py
+      - ./init-gitlab.sh:/init-gitlab.sh
+    environment:
+      GITLAB_URL: http://gitlab-ce
+      GITLAB_TOKEN: root_token
+    entrypoint: ["bash", "/init-gitlab.sh"]
+    network_mode: "service:gitlab-ce"
+
+  landing:
+    image: nginx:alpine
+    container_name: migration-hub
+    ports:
+      - "9090:80"
+    volumes:
+      - ./landing:/usr/share/nginx/html:ro
+
+  migration-api:
+    build: .
+    container_name: migration-api
+    network_mode: host
+    entrypoint: ["python", "-m", "migration_framework.api"]
+    volumes:
+      - ./migration-data:/data
+    environment:
+      PYTHONUNBUFFERED: "1"
+      MIGRATION_DATA_DIR: /data

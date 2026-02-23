@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Migration Dashboard &mdash; All Migrations</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --orange: #d29922; --red: #f85149;
+      --purple: #bc8cff; --blue: #58a6ff; --yellow: #e3b341;
+    }
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+
+    .shell { max-width:1300px; margin:0 auto; padding:2rem 1.5rem; }
+    header { text-align:center; margin-bottom:2rem; padding-bottom:1rem; border-bottom:1px solid var(--border); }
+    header h1 { font-size:1.6rem; font-weight:600; }
+    header h1 span { color:var(--accent); }
+    header p { color:var(--muted); font-size:.9rem; margin-top:.3rem; }
+    .nav-bar { display:flex; justify-content:center; gap:1.5rem; margin-top:.8rem; }
+    .nav-bar a { color:var(--muted); font-size:.85rem; text-decoration:none; padding:.3rem .7rem; border:1px solid transparent; border-radius:6px; transition:all .2s; }
+    .nav-bar a:hover { color:var(--accent); border-color:var(--accent); }
+    .nav-bar a.active { color:var(--accent); border-color:var(--accent); background:rgba(88,166,255,.08); }
+
+    /* Summary bar */
+    .summary-bar {
+      display:flex; gap:1.2rem; margin-bottom:2rem; flex-wrap:wrap;
+    }
+    .summary-card {
+      flex:1; min-width:120px; background:var(--card); border:1px solid var(--border);
+      border-radius:8px; padding:1rem; text-align:center;
+    }
+    .summary-card .num { font-size:1.8rem; font-weight:700; display:block; }
+    .summary-card .lbl { font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+    .num-running { color:var(--accent); }
+    .num-completed { color:var(--green); }
+    .num-failed { color:var(--red); }
+    .num-queued { color:var(--orange); }
+    .num-total { color:var(--purple); }
+
+    /* Controls */
+    .controls {
+      display:flex; justify-content:space-between; align-items:center;
+      margin-bottom:1.5rem; flex-wrap:wrap; gap:.8rem;
+    }
+    .controls .left { display:flex; gap:.8rem; align-items:center; }
+    .filter-btn {
+      padding:.35rem .7rem; font-size:.78rem; font-weight:600; border:1px solid var(--border);
+      background:var(--bg); color:var(--muted); border-radius:6px; cursor:pointer; transition:all .2s;
+    }
+    .filter-btn:hover, .filter-btn.active { color:var(--accent); border-color:var(--accent); background:rgba(88,166,255,.08); }
+    .new-btn {
+      padding:.45rem 1.2rem; font-size:.88rem; font-weight:600; border:none;
+      background:var(--green); color:#000; border-radius:8px; cursor:pointer; transition:opacity .2s;
+      text-decoration:none; display:inline-flex; align-items:center; gap:.4rem;
+    }
+    .new-btn:hover { opacity:.88; }
+
+    /* Connection indicator */
+    .conn-indicator {
+      display:flex; align-items:center; gap:.4rem; font-size:.75rem; color:var(--muted);
+    }
+    .conn-dot { width:8px; height:8px; border-radius:50%; background:var(--red); transition:background .3s; }
+    .conn-dot.connected { background:var(--green); }
+
+    /* Migration list */
+    .migration-list { display:flex; flex-direction:column; gap:1rem; }
+
+    .mig-card {
+      background:var(--card); border:1px solid var(--border); border-radius:10px;
+      overflow:hidden; transition:border-color .2s;
+    }
+    .mig-card:hover { border-color:var(--accent); }
+    .mig-card.status-running { border-left:3px solid var(--accent); }
+    .mig-card.status-completed { border-left:3px solid var(--green); }
+    .mig-card.status-failed { border-left:3px solid var(--red); }
+    .mig-card.status-queued { border-left:3px solid var(--orange); }
+    .mig-card.status-awaiting_review { border-left:3px solid var(--yellow); }
+
+    .mig-header {
+      display:flex; justify-content:space-between; align-items:center;
+      padding:1rem 1.2rem; cursor:pointer; user-select:none;
+    }
+    .mig-header:hover { background:rgba(255,255,255,.02); }
+    .mig-left { display:flex; align-items:center; gap:1rem; flex:1; min-width:0; }
+    .mig-right { display:flex; align-items:center; gap:1rem; flex-shrink:0; }
+
+    .mig-status-badge {
+      padding:.2rem .6rem; border-radius:12px; font-size:.72rem; font-weight:600;
+      white-space:nowrap; text-transform:uppercase; letter-spacing:.03em;
+    }
+    .badge-running  { background:rgba(88,166,255,.15); color:var(--accent); }
+    .badge-completed { background:rgba(63,185,80,.15); color:var(--green); }
+    .badge-failed   { background:rgba(248,81,73,.15); color:var(--red); }
+    .badge-queued   { background:rgba(210,153,34,.15); color:var(--orange); }
+    .badge-cancelled { background:rgba(139,148,158,.15); color:var(--muted); }
+    .badge-awaiting_review { background:rgba(227,179,65,.2); color:var(--yellow); animation:pulse 2s infinite; }
+
+    .mig-info { flex:1; min-width:0; }
+    .mig-id { font-size:.8rem; color:var(--muted); font-family:monospace; }
+    .mig-title { font-size:.95rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .mig-title .dry { color:var(--orange); font-size:.72rem; font-weight:400; margin-left:.4rem; }
+    .mig-meta { font-size:.78rem; color:var(--muted); margin-top:.15rem; display:flex; gap:1rem; flex-wrap:wrap; }
+
+    .mig-progress-mini {
+      width:120px; height:6px; background:var(--bg); border-radius:3px; overflow:hidden;
+    }
+    .mig-progress-mini-bar {
+      height:100%; background:linear-gradient(90deg,var(--accent),var(--green));
+      transition:width .4s; width:0%;
+    }
+
+    .mig-time { font-size:.75rem; color:var(--muted); white-space:nowrap; }
+    .mig-actions { display:flex; gap:.3rem; }
+    .mig-actions button {
+      padding:.25rem .5rem; font-size:.7rem; border:1px solid var(--border);
+      background:var(--bg); color:var(--muted); border-radius:4px; cursor:pointer; transition:all .2s;
+    }
+    .mig-actions button:hover { color:var(--accent); border-color:var(--accent); }
+    .mig-actions button.del:hover { color:var(--red); border-color:var(--red); }
+
+    .mig-chevron { color:var(--muted); font-size:.85rem; transition:transform .2s; }
+    .mig-card.expanded .mig-chevron { transform:rotate(90deg); }
+
+    /* Expanded detail */
+    .mig-detail {
+      display:none; border-top:1px solid var(--border); padding:1.2rem;
+    }
+    .mig-card.expanded .mig-detail { display:block; }
+
+    .detail-grid {
+      display:grid; grid-template-columns:1fr 1fr; gap:1rem;
+      margin-bottom:1rem;
+    }
+    @media (max-width:700px) { .detail-grid { grid-template-columns:1fr; } }
+
+    .detail-section h4 {
+      font-size:.8rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em;
+      margin-bottom:.5rem;
+    }
+
+    /* Mini swimlane */
+    .mini-swimlane { display:flex; gap:0; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+    .mini-lane {
+      flex:1; padding:.4rem .3rem; text-align:center; background:var(--bg);
+      border-right:1px solid var(--border); font-size:.68rem; font-weight:600; color:var(--muted);
+    }
+    .mini-lane:last-child { border-right:none; }
+    .mini-lane.active  { background:rgba(88,166,255,.12); color:var(--accent); }
+    .mini-lane.done    { background:rgba(63,185,80,.09); color:var(--green); }
+    .mini-lane.failed  { background:rgba(248,81,73,.09); color:var(--red); }
+    .mini-lane.skipped { opacity:.4; text-decoration:line-through; }
+
+    /* Detail progress */
+    .detail-progress-wrap {
+      height:24px; background:var(--bg); border:1px solid var(--border);
+      border-radius:6px; overflow:hidden; margin-bottom:.8rem;
+    }
+    .detail-progress-bar {
+      height:100%; background:linear-gradient(90deg,var(--accent),var(--green));
+      transition:width .4s; display:flex; align-items:center; justify-content:center;
+      font-size:.72rem; font-weight:700; color:#000; min-width:30px;
+    }
+
+    /* Log pane */
+    .detail-log {
+      background:#010409; border:1px solid var(--border); border-radius:6px;
+      padding:.6rem .8rem; max-height:250px; overflow-y:auto;
+      font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+      font-size:.75rem; line-height:1.6; color:var(--green);
+    }
+    .detail-log::-webkit-scrollbar { width:5px; }
+    .detail-log::-webkit-scrollbar-track { background:transparent; }
+    .detail-log::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+    .detail-log .log-err { color:var(--red); }
+    .detail-log .log-warn { color:var(--orange); }
+    .detail-log .log-info { color:var(--muted); }
+
+    /* Empty state */
+    .empty-state {
+      text-align:center; padding:4rem 2rem; color:var(--muted);
+    }
+    .empty-state .icon { font-size:3rem; margin-bottom:1rem; }
+    .empty-state h3 { font-size:1.1rem; color:var(--text); margin-bottom:.4rem; }
+    .empty-state p { font-size:.88rem; }
+
+    /* Toast */
+    .toast {
+      position:fixed; top:1.5rem; right:1.5rem; padding:.8rem 1.4rem;
+      border-radius:8px; font-size:.88rem; font-weight:500; z-index:9999;
+      opacity:0; transform:translateY(-10px); transition:all .3s;
+    }
+    .toast.show { opacity:1; transform:translateY(0); }
+    .toast-ok { background:var(--green); color:#000; }
+    .toast-err { background:var(--red); color:#fff; }
+
+    /* pulse animation for running */
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
+    .badge-running { animation:pulse 2s infinite; }
+
+    /* Auto-refresh indicator */
+    .auto-refresh {
+      font-size:.72rem; color:var(--muted); text-align:center; margin-top:1.5rem;
+      padding-top:1rem; border-top:1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <h1>Migration <span>Dashboard</span></h1>
+    <p>Track all migrations &mdash; submitted from the UI or triggered via API</p>
+    <div class="nav-bar">
+      <a href="/">Hub</a>
+      <a href="/migrate.html">New Migration</a>
+      <a href="/dashboard.html" class="active">Dashboard</a>
+    </div>
+  </header>
+
+  <!-- Summary -->
+  <div class="summary-bar">
+    <div class="summary-card"><span class="num num-total" id="s-total">0</span><span class="lbl">Total</span></div>
+    <div class="summary-card"><span class="num num-running" id="s-running">0</span><span class="lbl">Running</span></div>
+    <div class="summary-card"><span class="num num-queued" id="s-queued">0</span><span class="lbl">Queued</span></div>
+    <div class="summary-card"><span class="num" style="color:var(--yellow)" id="s-review">0</span><span class="lbl">Awaiting Review</span></div>
+    <div class="summary-card"><span class="num num-completed" id="s-completed">0</span><span class="lbl">Completed</span></div>
+    <div class="summary-card"><span class="num num-failed" id="s-failed">0</span><span class="lbl">Failed</span></div>
+  </div>
+
+  <!-- Controls -->
+  <div class="controls">
+    <div class="left">
+      <button class="filter-btn active" data-filter="all" onclick="setFilter('all')">All</button>
+      <button class="filter-btn" data-filter="running" onclick="setFilter('running')">Running</button>
+      <button class="filter-btn" data-filter="queued" onclick="setFilter('queued')">Queued</button>
+      <button class="filter-btn" data-filter="awaiting_review" onclick="setFilter('awaiting_review')">Awaiting Review</button>
+      <button class="filter-btn" data-filter="completed" onclick="setFilter('completed')">Completed</button>
+      <button class="filter-btn" data-filter="failed" onclick="setFilter('failed')">Failed</button>
+      <div class="conn-indicator">
+        <div class="conn-dot" id="conn-dot"></div>
+        <span id="conn-label">connecting&hellip;</span>
+      </div>
+    </div>
+    <a class="new-btn" href="/migrate.html">&#10010; New Migration</a>
+  </div>
+
+  <!-- Migration List -->
+  <div class="migration-list" id="mig-list">
+    <div class="empty-state" id="empty-state">
+      <div class="icon">&#128230;</div>
+      <h3>No migrations yet</h3>
+      <p>Submit a migration from the <a href="/migrate.html" style="color:var(--accent)">Console</a> or via the API at <code>POST /api/migrate</code></p>
+    </div>
+  </div>
+
+  <div class="auto-refresh">
+    Live updates via SSE &middot; Migrations submitted from UI or API appear here automatically
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+// ══════════════════════════════════════════════
+// API base
+// ══════════════════════════════════════════════
+const API = (location.port === '9090')
+  ? `${location.protocol}//${location.hostname}:5555`
+  : `${location.protocol}//${location.host}`;
+
+const $ = id => document.getElementById(id);
+
+// ── State ────────────────────────────────────
+let migrations = {};  // id -> record
+let currentFilter = 'all';
+let expandedId = null;
+
+const STAGE_LABELS = {
+  discovery: 'Discovery',
+  users: 'Users & Teams',
+  repos: 'Repo Mirror',
+  cicd: 'CI/CD Convert',
+  validation: 'Validation',
+  review_gate: 'Human Review',
+  rollback: 'Rollback'
+};
+
+// ── Toast ────────────────────────────────────
+function toast(msg, ok=true) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show ' + (ok ? 'toast-ok' : 'toast-err');
+  setTimeout(() => el.className = 'toast', 3000);
+}
+
+// ── Format helpers ───────────────────────────
+function timeAgo(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  const now = Date.now();
+  const secs = Math.floor((now - d.getTime()) / 1000);
+  if (secs < 60) return `${secs}s ago`;
+  if (secs < 3600) return `${Math.floor(secs/60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs/3600)}h ago`;
+  return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+}
+
+function duration(start, end) {
+  if (!start) return '-';
+  const s = new Date(start).getTime();
+  const e = end ? new Date(end).getTime() : Date.now();
+  const secs = Math.floor((e - s) / 1000);
+  const m = Math.floor(secs / 60);
+  const sec = secs % 60;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+
+// ── Render ───────────────────────────────────
+function updateSummary() {
+  const all = Object.values(migrations);
+  $('s-total').textContent = all.length;
+  $('s-running').textContent = all.filter(m => m.status === 'running').length;
+  $('s-queued').textContent = all.filter(m => m.status === 'queued').length;
+  $('s-review').textContent = all.filter(m => m.status === 'awaiting_review').length;
+  $('s-completed').textContent = all.filter(m => m.status === 'completed').length;
+  $('s-failed').textContent = all.filter(m => m.status === 'failed').length;
+}
+
+function setFilter(f) {
+  currentFilter = f;
+  document.querySelectorAll('.filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.filter === f);
+  });
+  renderList();
+}
+
+function renderList() {
+  const list = $('mig-list');
+  const empty = $('empty-state');
+  let all = Object.values(migrations);
+
+  // Sort: running first, then queued, then by created_at desc
+  const statusOrder = {running:0, awaiting_review:1, queued:2, failed:3, completed:4, cancelled:5};
+  all.sort((a, b) => {
+    const sa = statusOrder[a.status] ?? 9;
+    const sb = statusOrder[b.status] ?? 9;
+    if (sa !== sb) return sa - sb;
+    return (b.created_at || '').localeCompare(a.created_at || '');
+  });
+
+  // Filter
+  if (currentFilter !== 'all') {
+    all = all.filter(m => m.status === currentFilter);
+  }
+
+  if (all.length === 0 && Object.keys(migrations).length === 0) {
+    empty.style.display = '';
+    // Remove all cards
+    list.querySelectorAll('.mig-card').forEach(c => c.remove());
+    return;
+  }
+  empty.style.display = 'none';
+
+  // Build set of current IDs for cleanup
+  const currentIds = new Set(all.map(m => m.id));
+
+  // Remove cards not in the filtered list
+  list.querySelectorAll('.mig-card').forEach(card => {
+    if (!currentIds.has(card.dataset.id)) card.remove();
+  });
+
+  // Render/update each migration
+  all.forEach((m, idx) => {
+    let card = list.querySelector(`.mig-card[data-id="${m.id}"]`);
+    if (!card) {
+      card = createCard(m);
+      // Insert at correct position
+      const cards = list.querySelectorAll('.mig-card');
+      if (idx < cards.length) {
+        list.insertBefore(card, cards[idx]);
+      } else {
+        list.appendChild(card);
+      }
+    } else {
+      updateCard(card, m);
+    }
+  });
+
+  updateSummary();
+}
+
+function createCard(m) {
+  const card = document.createElement('div');
+  card.className = `mig-card status-${m.status}`;
+  card.dataset.id = m.id;
+  if (expandedId === m.id) card.classList.add('expanded');
+
+  card.innerHTML = buildCardHTML(m);
+  card.querySelector('.mig-header').addEventListener('click', () => toggleExpand(m.id));
+  attachActions(card, m.id);
+  return card;
+}
+
+function updateCard(card, m) {
+  const wasExpanded = card.classList.contains('expanded');
+  card.className = `mig-card status-${m.status}`;
+  if (wasExpanded) card.classList.add('expanded');
+
+  card.innerHTML = buildCardHTML(m);
+  card.querySelector('.mig-header').addEventListener('click', () => toggleExpand(m.id));
+  attachActions(card, m.id);
+}
+
+function buildCardHTML(m) {
+  const isRollback = m.source === 'rollback';
+  const title = isRollback
+    ? 'Rollback'
+    : `${m.source_group || '(all groups)'} → ${m.target || '(dry-run)'}`;
+
+  const stages = m.stages_requested || [];
+  const stagesDone = m.stages_done || [];
+  const stagesSkipped = m.stages_skipped || [];
+  const currentStage = m.stage;
+
+  const swimlaneHTML = (['discovery','users','repos','cicd','validation','review_gate']).map(s => {
+    let cls = '';
+    if (stagesDone.includes(s)) cls = 'done';
+    else if (s === currentStage && m.status === 'running') cls = 'active';
+    else if (stagesSkipped.includes(s) || !stages.includes(s)) cls = 'skipped';
+    else if (m.status === 'failed' && s === currentStage) cls = 'failed';
+    return `<div class="mini-lane ${cls}">${STAGE_LABELS[s] || s}</div>`;
+  }).join('');
+
+  const logHTML = (m.log || []).slice(-50).map(line => {
+    let cls = '';
+    if (line.startsWith('\u2717') || line.includes('ERROR')) cls = 'log-err';
+    else if (line.includes('WARN')) cls = 'log-warn';
+    else if (line.startsWith('  ')) cls = 'log-info';
+    return `<div class="${cls}">${escapeHTML(line)}</div>`;
+  }).join('');
+
+  return `
+    <div class="mig-header">
+      <div class="mig-left">
+        <span class="mig-status-badge badge-${m.status}">${m.status}</span>
+        <div class="mig-info">
+          <div class="mig-title">${escapeHTML(title)}${m.dry_run ? '<span class="dry">DRY RUN</span>' : ''}</div>
+          <div class="mig-meta">
+            <span>ID: <span class="mig-id">${m.id}</span></span>
+            <span>${m.target_type || 'org'}</span>
+            <span>${stagesDone.length}/${stages.length} stages</span>
+          </div>
+        </div>
+      </div>
+      <div class="mig-right">
+        ${m.status === 'running' ? `
+          <div class="mig-progress-mini">
+            <div class="mig-progress-mini-bar" style="width:${m.progress||0}%"></div>
+          </div>
+        ` : ''}
+        <div class="mig-time">${m.status === 'running' ? duration(m.started_at, null) : timeAgo(m.created_at)}</div>
+        <div class="mig-actions">
+          ${['running','awaiting_review'].includes(m.status) ? `<button data-action="stop" title="Stop migration" style="color:var(--red);border-color:var(--red);font-weight:700;">&#9632; Stop</button>` : ''}
+          ${m.status === 'awaiting_review' ? `<button data-action="download-csv" title="Download review CSV" style="color:var(--yellow);border-color:var(--yellow);">&#128196; CSV</button>` : ''}
+          ${m.status === 'awaiting_review' ? `<button data-action="resume" title="Resume migration after review" style="color:var(--green);border-color:var(--green);font-weight:700;">&#9654; Resume</button>` : ''}
+          ${!['running','awaiting_review'].includes(m.status) ? `<button class="del" data-action="delete" title="Remove from history">&#128465;</button>` : ''}
+        </div>
+        <span class="mig-chevron">&#9654;</span>
+      </div>
+    </div>
+    <div class="mig-detail">
+      <div class="detail-grid">
+        <div class="detail-section">
+          <h4>Stages</h4>
+          <div class="mini-swimlane">${swimlaneHTML}</div>
+        </div>
+        <div class="detail-section">
+          <h4>Progress</h4>
+          <div class="detail-progress-wrap">
+            <div class="detail-progress-bar" style="width:${m.progress||0}%">${m.progress||0}%</div>
+          </div>
+          <div style="display:flex;gap:1.5rem;font-size:.78rem;color:var(--muted);">
+            <span>Created: ${m.created_at ? new Date(m.created_at).toLocaleString() : '-'}</span>
+            <span>Duration: ${duration(m.started_at, m.finished_at)}</span>
+          </div>
+        </div>
+      </div>
+      ${m.error ? `<div style="background:rgba(248,81,73,.1);border:1px solid var(--red);border-radius:6px;padding:.6rem .8rem;margin-bottom:1rem;font-size:.82rem;color:var(--red);">Error: ${escapeHTML(m.error)}</div>` : ''}
+      ${m.status === 'awaiting_review' ? `
+        <div style="background:rgba(227,179,65,.12);border:1px solid var(--yellow);border-radius:8px;padding:1rem 1.2rem;margin-bottom:1rem;">
+          <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem;">
+            <span style="font-size:1.3rem;">&#9888;</span>
+            <strong style="color:var(--yellow);font-size:.95rem;">Human Review Required</strong>
+          </div>
+          <p style="font-size:.82rem;color:var(--text);margin-bottom:.5rem;">
+            A CSV file has been generated with details for every repository in this migration.
+            Download it, review each row, update statuses / comments, then upload the edited CSV and click <strong>Resume</strong>.
+          </p>
+          <ol style="font-size:.78rem;color:var(--muted);margin:0 0 .8rem 1.2rem;padding:0;">
+            <li>Download the CSV and open in Excel / Google Sheets</li>
+            <li>Review each repo — update <code>repo_migration_status</code>, <code>repo_migration_comment</code>, <code>repo_migration_action_todos</code></li>
+            <li>Upload the edited CSV back (optional but recommended)</li>
+            <li>Click <strong>Resume</strong> to finalize the migration</li>
+          </ol>
+          <div style="display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;">
+            <a href="${API}/api/migrations/${m.id}/review-csv" download
+               style="display:inline-flex;align-items:center;gap:.3rem;padding:.45rem 1rem;background:var(--yellow);color:#000;font-weight:600;font-size:.82rem;border-radius:6px;text-decoration:none;transition:opacity .2s;"
+               onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">
+              &#11015; Download Review CSV
+            </a>
+            <label data-action="upload-csv"
+              style="display:inline-flex;align-items:center;gap:.3rem;padding:.45rem 1rem;background:rgba(136,136,204,.2);color:var(--accent);font-weight:600;font-size:.82rem;border:1px solid var(--accent);border-radius:6px;cursor:pointer;transition:opacity .2s;"
+              onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">
+              &#11014; Upload Edited CSV
+              <input type="file" accept=".csv" style="display:none;" />
+            </label>
+            <span class="upload-status" style="font-size:.75rem;color:var(--muted);"></span>
+            <button data-action="resume"
+              style="display:inline-flex;align-items:center;gap:.3rem;padding:.45rem 1rem;background:var(--green);color:#000;font-weight:600;font-size:.82rem;border:none;border-radius:6px;cursor:pointer;transition:opacity .2s;margin-left:auto;"
+              onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">
+              &#9654; Resume Migration
+            </button>
+          </div>
+        </div>
+      ` : ''}
+      <div class="detail-section">
+        <h4>Log (last 50 lines)</h4>
+        <div class="detail-log" id="log-${m.id}">${logHTML}</div>
+      </div>
+    </div>
+  `;
+}
+
+function attachActions(card, mid) {
+  card.querySelectorAll('[data-action="delete"]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete migration ${mid} from history?`)) return;
+      try {
+        const resp = await fetch(`${API}/api/migrations/${mid}`, { method: 'DELETE' });
+        if (resp.ok) {
+          delete migrations[mid];
+          renderList();
+          toast('Migration removed');
+        } else {
+          const j = await resp.json();
+          toast(j.error || 'Delete failed', false);
+        }
+      } catch(err) {
+        toast('API error: ' + err.message, false);
+      }
+    });
+  });
+
+  // Resume button
+  card.querySelectorAll('[data-action="resume"]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Resume migration ${mid}? Make sure you have reviewed the CSV.`)) return;
+      btn.disabled = true;
+      btn.textContent = 'Resuming…';
+      try {
+        const resp = await fetch(`${API}/api/migrations/${mid}/resume`, { method: 'POST' });
+        const j = await resp.json();
+        if (resp.ok) {
+          if (migrations[mid]) {
+            migrations[mid].status = 'running';
+          }
+          renderList();
+          toast('Migration resumed');
+        } else {
+          toast(j.error || 'Resume failed', false);
+          btn.disabled = false;
+          btn.textContent = '▶ Resume';
+        }
+      } catch(err) {
+        toast('API error: ' + err.message, false);
+        btn.disabled = false;
+        btn.textContent = '▶ Resume';
+      }
+    });
+  });
+
+  // CSV download (just a link, but stop propagation)
+  card.querySelectorAll('[data-action="download-csv"]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.open(`${API}/api/migrations/${mid}/review-csv`, '_blank');
+    });
+  });
+
+  // CSV upload
+  card.querySelectorAll('[data-action="upload-csv"]').forEach(label => {
+    const fileInput = label.querySelector('input[type="file"]');
+    const statusSpan = label.closest('.mig-detail')?.querySelector('.upload-status')
+                    || label.parentElement?.querySelector('.upload-status');
+    fileInput.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const file = fileInput.files[0];
+      if (!file) return;
+      if (statusSpan) statusSpan.textContent = 'Uploading…';
+      try {
+        const body = await file.text();
+        const resp = await fetch(`${API}/api/migrations/${mid}/upload-csv`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/csv' },
+          body,
+        });
+        const j = await resp.json();
+        if (resp.ok) {
+          toast('Review CSV uploaded');
+          if (statusSpan) {
+            statusSpan.textContent = `✓ "${file.name}" uploaded`;
+            statusSpan.style.color = 'var(--green)';
+          }
+        } else {
+          toast(j.error || 'Upload failed', false);
+          if (statusSpan) { statusSpan.textContent = '✗ Upload failed'; statusSpan.style.color = 'var(--red)'; }
+        }
+      } catch(err) {
+        toast('API error: ' + err.message, false);
+        if (statusSpan) { statusSpan.textContent = '✗ Error'; statusSpan.style.color = 'var(--red)'; }
+      }
+      fileInput.value = ''; // reset so same file can be re-uploaded
+    });
+    label.addEventListener('click', (e) => e.stopPropagation());
+  });
+
+  // Stop button
+  card.querySelectorAll('[data-action="stop"]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Stop migration ${mid}? The current stage will finish but no further stages will run.`)) return;
+      btn.disabled = true;
+      btn.textContent = 'Stopping…';
+      try {
+        const resp = await fetch(`${API}/api/migrations/${mid}/stop`, { method: 'POST' });
+        const j = await resp.json();
+        if (resp.ok) {
+          toast('Stop requested — migration will halt after current stage');
+        } else {
+          toast(j.error || 'Stop failed', false);
+          btn.disabled = false;
+          btn.textContent = '■ Stop';
+        }
+      } catch(err) {
+        toast('API error: ' + err.message, false);
+        btn.disabled = false;
+        btn.textContent = '■ Stop';
+      }
+    });
+  });
+}
+
+function toggleExpand(id) {
+  if (expandedId === id) {
+    expandedId = null;
+  } else {
+    expandedId = id;
+  }
+  document.querySelectorAll('.mig-card').forEach(c => {
+    c.classList.toggle('expanded', c.dataset.id === expandedId);
+  });
+}
+
+function escapeHTML(str) {
+  const d = document.createElement('div');
+  d.textContent = str;
+  return d.innerHTML;
+}
+
+// ── SSE Connection ───────────────────────────
+let evtSource = null;
+let reconnectTimer = null;
+
+function connectSSE() {
+  if (evtSource) evtSource.close();
+  $('conn-dot').classList.remove('connected');
+  $('conn-label').textContent = 'connecting\u2026';
+
+  evtSource = new EventSource(API + '/api/dashboard/events');
+
+  evtSource.addEventListener('snapshot', e => {
+    const data = JSON.parse(e.data);
+    (Array.isArray(data) ? data : [data]).forEach(rec => {
+      if (rec.id) migrations[rec.id] = rec;
+    });
+    renderList();
+    $('conn-dot').classList.add('connected');
+    $('conn-label').textContent = 'live';
+  });
+
+  evtSource.addEventListener('migration_created', e => {
+    const d = JSON.parse(e.data);
+    if (d.record) {
+      migrations[d.id] = d.record;
+    } else if (d.id && !migrations[d.id]) {
+      // Fetch it
+      fetchMigration(d.id);
+    }
+    renderList();
+    toast('New migration: ' + d.id);
+  });
+
+  evtSource.addEventListener('migration_started', e => {
+    const d = JSON.parse(e.data);
+    if (migrations[d.id]) {
+      migrations[d.id].status = 'running';
+      migrations[d.id].started_at = new Date().toISOString();
+    }
+    renderList();
+  });
+
+  evtSource.addEventListener('migration_finished', e => {
+    const d = JSON.parse(e.data);
+    if (migrations[d.id]) {
+      migrations[d.id].status = d.status;
+      migrations[d.id].finished_at = new Date().toISOString();
+      if (d.status === 'completed') migrations[d.id].progress = 100;
+    }
+    renderList();
+  });
+
+  evtSource.addEventListener('migration_paused', e => {
+    const d = JSON.parse(e.data);
+    if (migrations[d.id]) {
+      migrations[d.id].status = 'awaiting_review';
+    }
+    renderList();
+    toast('Migration paused — review CSV before resuming', true);
+  });
+
+  evtSource.addEventListener('migration_resumed', e => {
+    const d = JSON.parse(e.data);
+    if (migrations[d.id]) {
+      migrations[d.id].status = 'running';
+    }
+    renderList();
+    toast('Migration resumed');
+  });
+
+  evtSource.addEventListener('awaiting_review', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      migrations[mid].status = 'awaiting_review';
+      migrations[mid].review_csv_path = d.csv_path;
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('stopped', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      migrations[mid].status = 'cancelled';
+      migrations[mid].finished_at = new Date().toISOString();
+      renderList();
+      toast('Migration ' + mid + ' stopped', false);
+    }
+  });
+
+  evtSource.addEventListener('resumed', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      migrations[mid].status = 'running';
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('migration_deleted', e => {
+    const d = JSON.parse(e.data);
+    delete migrations[d.id];
+    renderList();
+  });
+
+  evtSource.addEventListener('progress', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      migrations[mid].progress = d.progress;
+      migrations[mid].stage = d.stage;
+      migrations[mid].status = 'running';
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('stage_done', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      if (!migrations[mid].stages_done) migrations[mid].stages_done = [];
+      if (!migrations[mid].stages_done.includes(d.stage)) {
+        migrations[mid].stages_done.push(d.stage);
+      }
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('stage_skipped', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      if (!migrations[mid].stages_skipped) migrations[mid].stages_skipped = [];
+      if (!migrations[mid].stages_skipped.includes(d.stage)) {
+        migrations[mid].stages_skipped.push(d.stage);
+      }
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('log', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      if (!migrations[mid].log) migrations[mid].log = [];
+      migrations[mid].log.push(d.message);
+      if (migrations[mid].log.length > 500) {
+        migrations[mid].log = migrations[mid].log.slice(-500);
+      }
+      // If this card is expanded, update the log pane directly
+      if (expandedId === mid) {
+        const logEl = document.getElementById('log-' + mid);
+        if (logEl) {
+          const div = document.createElement('div');
+          const msg = d.message;
+          if (msg.startsWith('\u2717') || msg.includes('ERROR')) div.className = 'log-err';
+          else if (msg.includes('WARN')) div.className = 'log-warn';
+          else if (msg.startsWith('  ')) div.className = 'log-info';
+          div.textContent = msg;
+          logEl.appendChild(div);
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+      }
+      // Update progress bar and swimlane for the running card without full re-render
+      const card = document.querySelector(`.mig-card[data-id="${mid}"]`);
+      if (card && !card.classList.contains('expanded')) {
+        // Only re-render periodically for non-expanded cards
+      }
+    }
+  });
+
+  evtSource.addEventListener('done', e => {
+    const d = JSON.parse(e.data);
+    const mid = d.migration_id;
+    if (mid && migrations[mid]) {
+      migrations[mid].status = 'completed';
+      migrations[mid].progress = 100;
+      migrations[mid].finished_at = new Date().toISOString();
+      renderList();
+    }
+  });
+
+  evtSource.addEventListener('error', e => {
+    try {
+      const d = JSON.parse(e.data);
+      const mid = d.migration_id;
+      if (mid && migrations[mid]) {
+        migrations[mid].status = 'failed';
+        migrations[mid].error = d.message;
+        migrations[mid].finished_at = new Date().toISOString();
+        renderList();
+      }
+    } catch(_) {}
+  });
+
+  evtSource.onerror = () => {
+    $('conn-dot').classList.remove('connected');
+    $('conn-label').textContent = 'reconnecting\u2026';
+    // EventSource auto-reconnects, but let's also do a fallback poll
+    if (!reconnectTimer) {
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        pollMigrations();
+      }, 5000);
+    }
+  };
+}
+
+async function fetchMigration(id) {
+  try {
+    const resp = await fetch(`${API}/api/migrations/${id}`);
+    if (resp.ok) {
+      const rec = await resp.json();
+      migrations[id] = rec;
+      renderList();
+    }
+  } catch(_) {}
+}
+
+async function pollMigrations() {
+  try {
+    const resp = await fetch(API + '/api/migrations');
+    if (resp.ok) {
+      const list = await resp.json();
+      list.forEach(rec => {
+        if (rec.id) migrations[rec.id] = rec;
+      });
+      renderList();
+    }
+  } catch(_) {}
+}
+
+// ── Running timers ───────────────────────────
+// Update duration for running migrations every second
+setInterval(() => {
+  const running = Object.values(migrations).filter(m => m.status === 'running');
+  running.forEach(m => {
+    const card = document.querySelector(`.mig-card[data-id="${m.id}"]`);
+    if (card) {
+      const timeEl = card.querySelector('.mig-time');
+      if (timeEl) timeEl.textContent = duration(m.started_at, null);
+      // Update mini progress bar
+      const miniBar = card.querySelector('.mig-progress-mini-bar');
+      if (miniBar) miniBar.style.width = (m.progress||0) + '%';
+    }
+  });
+}, 1000);
+
+// Periodic full re-render for running migrations (update progress)
+setInterval(() => {
+  const hasRunning = Object.values(migrations).some(m => m.status === 'running');
+  if (hasRunning) renderList();
+}, 5000);
+
+// ── Init ─────────────────────────────────────
+connectSSE();
+// Also do an initial poll as fallback
+pollMigrations();
+</script>
+</body>
+</html>
