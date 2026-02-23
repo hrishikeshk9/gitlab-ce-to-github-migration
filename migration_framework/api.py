@@ -75,7 +75,7 @@ _migration_state = {
     "progress": 0,
     "stages_done": [],
     "stages_skipped": [],
-    "stages_total": ["discovery", "users", "repos", "cicd", "validation"],
+    "stages_total": ["discovery", "cicd", "review_gate", "users", "repos", "validation"],
     "log": [],
     "error": None,
     "config": None,
@@ -303,8 +303,8 @@ def _mig_set_stage_done(mid: str, stage: str):
 # Build a MigrationConfig-like dict from form inputs
 # ---------------------------------------------------------------------------
 
-ALL_STAGES = ["discovery", "users", "repos", "cicd", "validation"]
-# review_gate is auto-injected; not listed in ALL_STAGES so users don't manually select it
+ALL_STAGES = ["discovery", "cicd", "users", "repos", "validation"]
+# review_gate is auto-injected after cicd; not listed in ALL_STAGES so users don't manually select it
 
 
 def _build_config(body: dict) -> dict:
@@ -402,16 +402,16 @@ def _run_migration(mid: str, body: dict):
 
     all_stage_defs = [
         ("discovery",    DiscoveryStage),
+        ("cicd",         CICDMigrationStage),
+        ("review_gate",  ReviewGateStage),      # auto-injected after cicd
         ("users",        UserMigrationStage),
         ("repos",        RepoMigrationStage),
-        ("cicd",         CICDMigrationStage),
         ("validation",   ValidationStage),
-        ("review_gate",  ReviewGateStage),
     ]
 
     # Filter to only requested stages, preserving order
-    # review_gate is auto-included if validation or cicd is in the list
-    auto_review = any(s in requested_stages for s in ("cicd", "validation"))
+    # review_gate is auto-included after cicd so humans review before pushing
+    auto_review = any(s in requested_stages for s in ("cicd", "discovery"))
     stages = []
     for n, c in all_stage_defs:
         if n == "review_gate":
@@ -421,7 +421,14 @@ def _run_migration(mid: str, body: dict):
         if n in requested_stages:
             stages.append((n, c))
 
-    skipped = [n for n, _ in all_stage_defs if n not in [s[0] for s in stages]]
+    # Update stages_requested to include auto-injected stages
+    actual_stage_names = [s[0] for s in stages]
+    with _lock:
+        if rec:
+            rec["stages_requested"] = actual_stage_names
+        _migration_state["stages_total"] = actual_stage_names
+
+    skipped = [n for n, _ in all_stage_defs if n not in actual_stage_names]
 
     # Emit skipped stages so UI can mark them
     for s in skipped:
@@ -773,6 +780,12 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
             # /api/migrations/<id>/review-csv
             elif len(parts) == 5 and parts[4] == "review-csv":
                 self._handle_review_csv(parts[3])
+            # /api/migrations/<id>/review-csv-json  (CSV as JSON for table rendering)
+            elif len(parts) == 5 and parts[4] == "review-csv-json":
+                self._handle_csv_as_json(parts[3], "migration_review.csv")
+            # /api/migrations/<id>/final-report  (validation + cicd as JSON table)
+            elif len(parts) == 5 and parts[4] == "final-report":
+                self._handle_final_report(parts[3])
             else:
                 self._send_json({"error": "not found"}, 404)
 
@@ -1000,6 +1013,105 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    # ----- CSV as JSON (for dashboard table rendering) -----
+
+    def _handle_csv_as_json(self, mid: str, csv_filename: str):
+        """Return a CSV file's contents as a JSON array of objects for table rendering."""
+        import csv as _csv
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+
+        cfg = rec.get("config", {})
+        output_dir = cfg.get("output_dir", os.path.join(_DEFAULT_OUTPUT_DIR, mid))
+
+        # Check for updated CSV first, then original
+        updated_path = Path(output_dir) / csv_filename.replace(".csv", "_updated.csv")
+        original_path = Path(output_dir) / csv_filename
+        csv_path = updated_path if updated_path.exists() else original_path
+
+        if not csv_path.exists():
+            self._send_json({"error": "CSV not yet generated"}, 404)
+            return
+
+        rows = []
+        with open(csv_path, newline="") as f:
+            reader = _csv.DictReader(f)
+            for row in reader:
+                rows.append(dict(row))
+
+        self._send_json({"columns": list(rows[0].keys()) if rows else [], "rows": rows})
+
+    # ----- final report (aggregated JSON) -----
+
+    def _handle_final_report(self, mid: str):
+        """Return aggregated final validation report as JSON for dashboard table."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+
+        cfg = rec.get("config", {})
+        output_dir = Path(cfg.get("output_dir", os.path.join(_DEFAULT_OUTPUT_DIR, mid)))
+
+        # Load validation report
+        val_path = output_dir / "validation_report.json"
+        val_data = {}
+        if val_path.exists():
+            try:
+                val_data = json.loads(val_path.read_text())
+            except Exception:
+                pass
+
+        # Load CICD report
+        cicd_path = output_dir / "cicd_conversion_report.json"
+        cicd_data = []
+        if cicd_path.exists():
+            try:
+                raw = json.loads(cicd_path.read_text())
+                cicd_data = raw if isinstance(raw, list) else raw.get("repos", [])
+            except Exception:
+                pass
+
+        # Index by repo name
+        cicd_by_repo = {e.get("repo", ""): e for e in cicd_data}
+        val_by_repo = {e.get("repo", ""): e for e in val_data.get("repos", [])}
+
+        # Build merged rows
+        migrated = rec.get("migrated_repos", [])
+        all_repos = sorted(set(migrated) | set(cicd_by_repo.keys()) | set(val_by_repo.keys()))
+
+        rows = []
+        for repo in all_repos:
+            cr = cicd_by_repo.get(repo, {})
+            vr = val_by_repo.get(repo, {})
+            checks = vr.get("checks", {})
+            rows.append({
+                "repo": repo,
+                "mirrored": repo in migrated,
+                "cicd_status": cr.get("status", "-"),
+                "cicd_warnings": len(cr.get("warnings", [])),
+                "validation_pass": vr.get("pass", "-"),
+                "branches_match": checks.get("branches", {}).get("match", "-"),
+                "tags_match": checks.get("tags", {}).get("match", "-"),
+                "head_sha_match": checks.get("head_sha", {}).get("match", "-"),
+                "gl_branches": checks.get("branches", {}).get("gitlab", "-"),
+                "gh_branches": checks.get("branches", {}).get("github", "-"),
+            })
+
+        columns = ["repo", "mirrored", "cicd_status", "cicd_warnings",
+                   "validation_pass", "branches_match", "tags_match",
+                   "head_sha_match", "gl_branches", "gh_branches"]
+        self._send_json({"columns": columns, "rows": rows, "summary": {
+            "total": len(rows),
+            "mirrored": sum(1 for r in rows if r["mirrored"]),
+            "cicd_ok": sum(1 for r in rows if r["cicd_status"] in ("converted", "converted_with_warnings")),
+            "validation_pass": sum(1 for r in rows if r["validation_pass"] is True),
+        }})
 
     # ----- upload reviewed CSV -----
 

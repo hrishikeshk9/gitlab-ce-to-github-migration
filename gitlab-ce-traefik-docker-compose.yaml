@@ -45,7 +45,7 @@ services:
     network_mode: host
     entrypoint: ["python", "-m", "migration_framework.api"]
     volumes:
-      - ./migration-data:/data
+      - ./backup-restore:/data
     environment:
       PYTHONUNBUFFERED: "1"
       MIGRATION_DATA_DIR: /data

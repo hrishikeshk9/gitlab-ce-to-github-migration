@@ -205,6 +205,31 @@
       font-size:.72rem; color:var(--muted); text-align:center; margin-top:1.5rem;
       padding-top:1rem; border-top:1px solid var(--border);
     }
+
+    /* Data table (CSV / final report) */
+    .data-table-wrap {
+      overflow-x:auto; margin:1rem 0; border:1px solid var(--border); border-radius:8px;
+    }
+    .data-table {
+      width:100%; border-collapse:collapse; font-size:.73rem; white-space:nowrap;
+    }
+    .data-table th {
+      background:var(--bg); color:var(--accent); padding:.5rem .6rem;
+      border-bottom:2px solid var(--border); text-align:left; font-weight:700;
+      position:sticky; top:0; z-index:1;
+    }
+    .data-table td {
+      padding:.4rem .6rem; border-bottom:1px solid var(--border); color:var(--text);
+    }
+    .data-table tr:hover td { background:rgba(88,166,255,.04); }
+    .data-table .cell-ok  { color:var(--green); font-weight:600; }
+    .data-table .cell-err { color:var(--red); font-weight:600; }
+    .data-table .cell-warn { color:var(--orange); }
+    .data-table .cell-muted { color:var(--muted); }
+    .tbl-summary {
+      display:flex; gap:1.5rem; font-size:.78rem; color:var(--muted); margin-bottom:.5rem; flex-wrap:wrap;
+    }
+    .tbl-summary strong { color:var(--text); }
   </style>
 </head>
 <body>
@@ -413,6 +438,8 @@ function updateCard(card, m) {
   card.innerHTML = buildCardHTML(m);
   card.querySelector('.mig-header').addEventListener('click', () => toggleExpand(m.id));
   attachActions(card, m.id);
+  // Load tables when card is expanded
+  if (wasExpanded) loadTablesForMigration(m);
 }
 
 function buildCardHTML(m) {
@@ -426,7 +453,7 @@ function buildCardHTML(m) {
   const stagesSkipped = m.stages_skipped || [];
   const currentStage = m.stage;
 
-  const swimlaneHTML = (['discovery','users','repos','cicd','validation','review_gate']).map(s => {
+  const swimlaneHTML = (['discovery','cicd','review_gate','users','repos','validation']).map(s => {
     let cls = '';
     if (stagesDone.includes(s)) cls = 'done';
     else if (s === currentStage && m.status === 'running') cls = 'active';
@@ -497,16 +524,10 @@ function buildCardHTML(m) {
             <strong style="color:var(--yellow);font-size:.95rem;">Human Review Required</strong>
           </div>
           <p style="font-size:.82rem;color:var(--text);margin-bottom:.5rem;">
-            A CSV file has been generated with details for every repository in this migration.
-            Download it, review each row, update statuses / comments, then upload the edited CSV and click <strong>Resume</strong>.
+            Discovery and CI/CD conversion are done.  Review the preview table below.
+            Download the CSV for offline edits, upload changes if needed, then click <strong>Resume</strong> to push repos.
           </p>
-          <ol style="font-size:.78rem;color:var(--muted);margin:0 0 .8rem 1.2rem;padding:0;">
-            <li>Download the CSV and open in Excel / Google Sheets</li>
-            <li>Review each repo — update <code>repo_migration_status</code>, <code>repo_migration_comment</code>, <code>repo_migration_action_todos</code></li>
-            <li>Upload the edited CSV back (optional but recommended)</li>
-            <li>Click <strong>Resume</strong> to finalize the migration</li>
-          </ol>
-          <div style="display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;margin-bottom:.8rem;">
             <a href="${API}/api/migrations/${m.id}/review-csv" download
                style="display:inline-flex;align-items:center;gap:.3rem;padding:.45rem 1rem;background:var(--yellow);color:#000;font-weight:600;font-size:.82rem;border-radius:6px;text-decoration:none;transition:opacity .2s;"
                onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">
@@ -524,6 +545,20 @@ function buildCardHTML(m) {
               onmouseover="this.style.opacity='.85'" onmouseout="this.style.opacity='1'">
               &#9654; Resume Migration
             </button>
+          </div>
+          <div class="review-table-container" id="review-table-${m.id}">
+            <div style="font-size:.78rem;color:var(--muted);">Loading preview table&hellip;</div>
+          </div>
+        </div>
+      ` : ''}
+      ${m.status === 'completed' ? `
+        <div style="background:rgba(63,185,80,.08);border:1px solid var(--green);border-radius:8px;padding:1rem 1.2rem;margin-bottom:1rem;">
+          <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem;">
+            <span style="font-size:1.3rem;">&#9989;</span>
+            <strong style="color:var(--green);font-size:.95rem;">Migration Complete — Final Report</strong>
+          </div>
+          <div class="final-report-container" id="final-report-${m.id}">
+            <div style="font-size:.78rem;color:var(--muted);">Loading final report&hellip;</div>
           </div>
         </div>
       ` : ''}
@@ -665,6 +700,109 @@ function toggleExpand(id) {
   document.querySelectorAll('.mig-card').forEach(c => {
     c.classList.toggle('expanded', c.dataset.id === expandedId);
   });
+  // Load tables for the newly expanded card
+  if (expandedId && migrations[expandedId]) {
+    loadTablesForMigration(migrations[expandedId]);
+  }
+}
+
+// ── Table rendering helpers ──────────────────
+
+// CSS class for cell values
+function cellClass(col, val) {
+  const v = String(val).toLowerCase();
+  if (v === 'true' || v === 'converted') return 'cell-ok';
+  if (v === 'false' || v === 'error' || v === 'parse_error') return 'cell-err';
+  if (v === 'converted_with_warnings' || v === 'needs_attention') return 'cell-warn';
+  if (v === '-' || v === '' || v === 'none') return 'cell-muted';
+  return '';
+}
+
+function renderTable(columns, rows) {
+  if (!rows.length) return '<p style="font-size:.78rem;color:var(--muted);">No data</p>';
+  let html = '<div class="data-table-wrap"><table class="data-table"><thead><tr>';
+  columns.forEach(c => { html += `<th>${escapeHTML(c)}</th>`; });
+  html += '</tr></thead><tbody>';
+  rows.forEach(row => {
+    html += '<tr>';
+    columns.forEach(c => {
+      const v = row[c] ?? '';
+      html += `<td class="${cellClass(c, v)}">${escapeHTML(String(v))}</td>`;
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>';
+  return html;
+}
+
+// Track which tables we've already loaded so we don't refetch every render
+const _loadedTables = {};
+
+async function loadTablesForMigration(m) {
+  // Review CSV table (during awaiting_review)
+  if (m.status === 'awaiting_review') {
+    const key = 'review-' + m.id;
+    const container = document.getElementById('review-table-' + m.id);
+    if (container && !_loadedTables[key]) {
+      _loadedTables[key] = true;
+      try {
+        const resp = await fetch(`${API}/api/migrations/${m.id}/review-csv-json`);
+        if (resp.ok) {
+          const data = await resp.json();
+          // Select key columns for display (full CSV can be very wide)
+          const displayCols = ['gitlab_repo', 'github_repo', 'is_cicd_migrated', 'is_cicd_dry_run_validated',
+            'are_users_mapped', 'LFS_count', 'repo_migration_status', 'repo_migration_comment'];
+          const cols = displayCols.filter(c => data.columns.includes(c));
+          container.innerHTML = `
+            <div class="tbl-summary">
+              <span><strong>${data.rows.length}</strong> repos discovered</span>
+              <span><strong>${data.rows.filter(r => r.is_cicd_migrated === 'True').length}</strong> CI/CD converted</span>
+              <span><strong>${data.rows.filter(r => r.repo_migration_status === 'needs_attention').length}</strong> need attention</span>
+            </div>
+            ${renderTable(cols, data.rows)}
+            <div style="font-size:.7rem;color:var(--muted);margin-top:.3rem;">Showing key columns. Download CSV for full details (${data.columns.length} columns).</div>
+          `;
+        } else {
+          container.innerHTML = '<p style="font-size:.78rem;color:var(--muted);">CSV not yet available</p>';
+          _loadedTables[key] = false;
+        }
+      } catch(e) {
+        container.innerHTML = `<p style="font-size:.78rem;color:var(--red);">${e.message}</p>`;
+        _loadedTables[key] = false;
+      }
+    }
+  }
+
+  // Final report table (when completed)
+  if (m.status === 'completed') {
+    const key = 'final-' + m.id;
+    const container = document.getElementById('final-report-' + m.id);
+    if (container && !_loadedTables[key]) {
+      _loadedTables[key] = true;
+      try {
+        const resp = await fetch(`${API}/api/migrations/${m.id}/final-report`);
+        if (resp.ok) {
+          const data = await resp.json();
+          const s = data.summary || {};
+          container.innerHTML = `
+            <div class="tbl-summary">
+              <span><strong>${s.total}</strong> repos</span>
+              <span><strong>${s.mirrored}</strong> mirrored</span>
+              <span class="${s.cicd_ok > 0 ? '' : 'cell-muted'}"><strong>${s.cicd_ok}</strong> CI/CD OK</span>
+              <span class="${s.validation_pass > 0 ? '' : 'cell-muted'}"><strong>${s.validation_pass}</strong> validated</span>
+            </div>
+            ${renderTable(data.columns, data.rows)}
+          `;
+        } else {
+          container.innerHTML = '<p style="font-size:.78rem;color:var(--muted);">Report not available</p>';
+          _loadedTables[key] = false;
+        }
+      } catch(e) {
+        container.innerHTML = `<p style="font-size:.78rem;color:var(--red);">${e.message}</p>`;
+        _loadedTables[key] = false;
+      }
+    }
+  }
 }
 
 function escapeHTML(str) {

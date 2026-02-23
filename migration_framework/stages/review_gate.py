@@ -2,10 +2,12 @@
 Human-Review Gate — Validation CSV Generation & Pause
 ======================================================
 
-After discovery + CICD conversion (dry-run), this stage generates a
-**CSV file** with one row per repository containing all migration-relevant
-details for human review.  The migration is then **paused** until the
-reviewer approves (resumes) via the UI or API.
+Runs **after discovery + CI/CD local conversion** (before repos are
+pushed to GitHub).  Generates a **CSV file** with one row per repository
+containing all migration-relevant details for human review.  The
+migration is then **paused** until the reviewer approves (resumes)
+via the UI or API.  After resume the remaining stages (users, repos,
+validation) execute.
 
 CSV columns (TSV-like layout, but actual CSV):
   gitlab_repo, gitlab_repo_path, group_id, group_name, github_repo,

@@ -11,6 +11,7 @@ gitlab-config/
 
 # ------- Migration runtime data (persistent volume) -----------
 migration-data/
+backup-restore/
 
 # ------- Migration output artefacts ---------------------------
 output/
