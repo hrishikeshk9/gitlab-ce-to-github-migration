@@ -153,6 +153,11 @@
       <a class="btn-link" href="http://localhost:8929/api/v4/groups" target="_blank">Browse API &rarr;</a>
     </div>
     <div class="card">
+      <h2><span class="dot dot-orange"></span> Migration Assessment</h2>
+      <p>Pre-migration analysis &mdash; identify blockers, large files, LFS, repo sizes before migrating</p>
+      <a class="btn-link" href="/assess.html">Run Assessment &rarr;</a>
+    </div>
+    <div class="card">
       <h2><span class="dot dot-blue"></span> Migration Console</h2>
       <p>Run migration, watch live progress, rollback &mdash; all from the browser</p>
       <a class="btn-link" href="/migrate.html">Open Console &rarr;</a>
@@ -275,9 +280,10 @@ python3 -m migration_framework.cli --config config.yaml --dry-run</pre>
     <thead><tr><th>#</th><th>Stage</th><th>CLI</th><th>Output</th></tr></thead>
     <tbody>
       <tr><td>1</td><td>Discovery (Audit)</td><td><code>--stage discovery</code></td><td><code>audit_report.json/.md</code></td></tr>
-      <tr><td>2</td><td>Users &amp; Teams</td><td><code>--stage users</code></td><td><code>identity_mapping.json</code></td></tr>
-      <tr><td>3</td><td>Repo Migration</td><td><code>--stage repos</code></td><td><code>migration_state.json</code></td></tr>
-      <tr><td>4</td><td>CI/CD Conversion</td><td><code>--stage cicd</code></td><td><code>workflows/*/ci.yml</code></td></tr>
+      <tr><td>2</td><td>CI/CD Conversion</td><td><code>--stage cicd</code></td><td><code>cicd_conversion_report.json/.md</code></td></tr>
+      <tr><td>&bull;</td><td>Review Gate (auto)</td><td>&mdash;</td><td><code>migration_review.csv</code></td></tr>
+      <tr><td>3</td><td>Users &amp; Teams</td><td><code>--stage users</code></td><td><code>identity_mapping.json</code></td></tr>
+      <tr><td>4</td><td>Repo Migration</td><td><code>--stage repos</code></td><td><code>migration_state.json</code></td></tr>
       <tr><td>5</td><td>Validation</td><td><code>--stage validation</code></td><td><code>validation_report.json/.md</code></td></tr>
     </tbody>
   </table>

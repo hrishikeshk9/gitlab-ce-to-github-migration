@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Migration Assessment — GitLab → GitHub</title>
+  <style>
+    :root {
+      --bg: #0d1117; --card: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --green: #3fb950; --orange: #d29922; --red: #f85149; --purple: #bc8cff;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh; padding: 1.5rem;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+
+    /* ── Navigation ── */
+    nav {
+      display: flex; gap: 1.2rem; margin-bottom: 1.5rem; padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border); flex-wrap: wrap; align-items: center;
+    }
+    nav a {
+      color: var(--muted); text-decoration: none; font-size: 0.88rem;
+      padding: 0.3rem 0.7rem; border-radius: 6px; transition: all 0.2s;
+    }
+    nav a:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+    nav a.active { color: var(--accent); background: rgba(88,166,255,0.12); font-weight: 600; }
+    nav .spacer { flex: 1; }
+
+    header { text-align: center; margin-bottom: 2rem; }
+    header h1 { font-size: 1.6rem; font-weight: 600; margin-bottom: 0.3rem; }
+    header h1 span { color: var(--accent); }
+    header p { color: var(--muted); font-size: 0.9rem; }
+
+    /* ── Form ── */
+    .form-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 1.5rem; max-width: 600px; margin: 0 auto 2rem;
+    }
+    .form-card h3 { font-size: 1rem; margin-bottom: 1rem; color: var(--accent); }
+    .form-card label {
+      display: block; font-size: 0.82rem; font-weight: 600; color: var(--muted);
+      margin-bottom: 0.3rem; margin-top: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .form-card input[type="text"] {
+      width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--border);
+      border-radius: 6px; background: var(--bg); color: var(--text); font-size: 0.92rem;
+    }
+    .form-card input:focus { outline: none; border-color: var(--accent); }
+    .input-hint { font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem; }
+    .btn-assess {
+      display: block; width: 100%; margin-top: 1.2rem; padding: 0.7rem;
+      font-size: 1rem; font-weight: 600; border: none; border-radius: 8px;
+      background: var(--accent); color: #0d1117; cursor: pointer; transition: opacity 0.2s;
+    }
+    .btn-assess:hover { opacity: 0.85; }
+    .btn-assess:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* ── Progress  ── */
+    .progress-section {
+      max-width: 600px; margin: 0 auto 1.5rem; display: none;
+    }
+    .progress-bar-wrap {
+      height: 28px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 8px; overflow: hidden; margin-bottom: 0.5rem;
+    }
+    .progress-bar {
+      height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--green));
+      border-radius: 8px; font-size: 0.8rem; font-weight: 600; color: #fff;
+      display: flex; align-items: center; justify-content: center; transition: width 0.4s;
+    }
+    .progress-label {
+      text-align: center; font-size: 0.82rem; color: var(--muted);
+    }
+
+    /* ── Log ── */
+    .log-section {
+      max-width: 800px; margin: 0 auto 2rem; display: none;
+    }
+    .log-section h3 { font-size: 0.95rem; margin-bottom: 0.6rem; color: var(--muted); }
+    .log-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 0.8rem; max-height: 250px; overflow-y: auto; font-family: monospace;
+      font-size: 0.8rem; line-height: 1.6; color: var(--green);
+    }
+
+    /* ── Report ── */
+    .report-section { display: none; }
+    .report-section h2 {
+      font-size: 1.2rem; margin-bottom: 1rem; text-align: center;
+    }
+
+    .summary-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 1rem; margin-bottom: 2rem;
+    }
+    .summary-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 1rem; text-align: center;
+    }
+    .summary-card .num { font-size: 1.5rem; font-weight: 700; display: block; }
+    .summary-card .lbl { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .num-green { color: var(--green); }
+    .num-orange { color: var(--orange); }
+    .num-red { color: var(--red); }
+    .num-blue { color: var(--accent); }
+
+    /* ── Blocker/Warning cards ── */
+    .issue-section { margin-bottom: 2rem; }
+    .issue-section h3 {
+      font-size: 1rem; margin-bottom: 0.8rem; padding: 0.5rem 0.8rem;
+      border-radius: 6px;
+    }
+    .issue-section h3.blocker-header { background: rgba(248,81,73,0.12); color: var(--red); }
+    .issue-section h3.warning-header { background: rgba(210,153,34,0.12); color: var(--orange); }
+
+    .issue-list { display: flex; flex-direction: column; gap: 0.6rem; }
+    .issue-item {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 0.8rem 1rem; font-size: 0.85rem;
+    }
+    .issue-item .issue-repo { font-weight: 600; color: var(--accent); margin-bottom: 0.25rem; }
+    .issue-item .issue-type {
+      display: inline-block; padding: 0.1rem 0.4rem; border-radius: 4px;
+      font-size: 0.72rem; font-weight: 600; margin-right: 0.4rem;
+    }
+    .type-blocker { background: rgba(248,81,73,0.15); color: var(--red); }
+    .type-warning { background: rgba(210,153,34,0.15); color: var(--orange); }
+    .issue-item .issue-detail { color: var(--text); margin: 0.3rem 0; }
+    .issue-item .issue-rec { color: var(--muted); font-size: 0.8rem; font-style: italic; }
+
+    /* ── Repo table ── */
+    .repo-table-wrap {
+      overflow-x: auto; margin-bottom: 2rem;
+    }
+    .repo-table {
+      width: 100%; border-collapse: collapse; background: var(--card);
+      border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+      font-size: 0.82rem;
+    }
+    .repo-table th, .repo-table td {
+      text-align: left; padding: 0.5rem 0.7rem; border-bottom: 1px solid var(--border);
+    }
+    .repo-table th {
+      color: var(--muted); font-weight: 600; background: rgba(255,255,255,0.02);
+      position: sticky; top: 0;
+    }
+    .repo-table tr:hover td { background: rgba(255,255,255,0.03); }
+    .badge { display: inline-block; padding: 0.1rem 0.4rem; border-radius: 4px; font-size: 0.72rem; font-weight: 500; }
+    .badge-yes { background: rgba(63,185,80,0.15); color: var(--green); }
+    .badge-no { background: rgba(255,255,255,0.06); color: var(--muted); }
+    .badge-warn { background: rgba(210,153,34,0.15); color: var(--orange); }
+    .badge-block { background: rgba(248,81,73,0.15); color: var(--red); }
+
+    /* ── History ── */
+    .history-section { margin-top: 2rem; }
+    .history-section h3 { font-size: 1rem; margin-bottom: 0.8rem; color: var(--muted); }
+    .history-list { display: flex; flex-direction: column; gap: 0.6rem; }
+    .history-item {
+      background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 0.8rem 1rem; display: flex; align-items: center; gap: 1rem;
+      cursor: pointer; transition: border-color 0.2s;
+    }
+    .history-item:hover { border-color: var(--accent); }
+    .history-item .hi-status {
+      width: 10px; height: 10px; border-radius: 50; display: inline-block;
+    }
+    .hi-completed { background: var(--green); }
+    .hi-running { background: var(--orange); }
+    .hi-failed { background: var(--red); }
+    .hi-queued { background: var(--muted); }
+    .history-item .hi-info { flex: 1; }
+    .history-item .hi-info .hi-title { font-weight: 600; font-size: 0.88rem; }
+    .history-item .hi-info .hi-meta { color: var(--muted); font-size: 0.78rem; }
+
+    @media (max-width: 600px) {
+      .summary-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <!-- Nav -->
+  <nav>
+    <a href="/">Hub</a>
+    <a href="/assess.html" class="active">Assessment</a>
+    <a href="/migrate.html">Console</a>
+    <a href="/dashboard.html">Dashboard</a>
+    <span class="spacer"></span>
+    <a href="http://localhost:8929" target="_blank">GitLab</a>
+  </nav>
+
+  <header>
+    <h1>Migration <span>Assessment</span></h1>
+    <p>Analyze your GitLab instance for GitHub compatibility — blockers, large files, LFS, repo sizes</p>
+  </header>
+
+  <!-- ══════ Input Form ══════ -->
+  <div class="form-card" id="form-card">
+    <h3>&#128269; GitLab Details</h3>
+
+    <label for="a_gl_url">GitLab URL</label>
+    <input type="text" id="a_gl_url" placeholder="http://localhost:8929" value="http://localhost:8929">
+
+    <label for="a_gl_group">Group / Namespace <span style="font-size:.72rem;color:var(--muted);">(optional — leave blank for all)</span></label>
+    <input type="text" id="a_gl_group" placeholder="e.g. org-alpha">
+    <div class="input-hint">If set, only this group (and subgroups) will be assessed.</div>
+
+    <label for="a_gl_token">Personal Access Token</label>
+    <input type="text" id="a_gl_token" placeholder="glpat-xxxxx" value="idczTEweFZwLiVrunNPZ">
+
+    <button class="btn-assess" id="btn-assess" onclick="startAssessment()">&#128270; Run Assessment</button>
+  </div>
+
+  <!-- ══════ Progress ══════ -->
+  <div class="progress-section" id="progress-section">
+    <div class="progress-bar-wrap">
+      <div class="progress-bar" id="pbar">0%</div>
+    </div>
+    <div class="progress-label" id="plabel">Starting …</div>
+  </div>
+
+  <!-- ══════ Log ══════ -->
+  <div class="log-section" id="log-section">
+    <h3>&#128220; Assessment Log</h3>
+    <div class="log-box" id="log-box"></div>
+  </div>
+
+  <!-- ══════ Report ══════ -->
+  <div class="report-section" id="report-section">
+    <h2>&#128202; Assessment Report</h2>
+
+    <!-- Summary -->
+    <div class="summary-grid" id="summary-grid"></div>
+
+    <!-- Blockers -->
+    <div class="issue-section" id="blockers-section" style="display:none;">
+      <h3 class="blocker-header">&#128683; Blockers (must fix before migration)</h3>
+      <div class="issue-list" id="blockers-list"></div>
+    </div>
+
+    <!-- Warnings -->
+    <div class="issue-section" id="warnings-section" style="display:none;">
+      <h3 class="warning-header">&#9888;&#65039; Warnings (should review)</h3>
+      <div class="issue-list" id="warnings-list"></div>
+    </div>
+
+    <!-- Repo Table -->
+    <h3 style="font-size:1rem;margin:1.5rem 0 0.8rem;color:var(--muted);">Repository Details</h3>
+    <div class="repo-table-wrap">
+      <table class="repo-table" id="repo-table">
+        <thead><tr id="repo-thead"></tr></thead>
+        <tbody id="repo-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ══════ History ══════ -->
+  <div class="history-section" id="history-section">
+    <h3>&#128214; Previous Assessments</h3>
+    <div class="history-list" id="history-list"></div>
+  </div>
+</div>
+
+<script>
+const API = 'http://localhost:5555';
+const $ = id => document.getElementById(id);
+
+// ── Start Assessment ──
+let currentAid = null;
+let evtSource = null;
+
+async function startAssessment() {
+  const url = $('a_gl_url').value.trim();
+  const token = $('a_gl_token').value.trim();
+  const group = $('a_gl_group').value.trim();
+
+  if (!url || !token) {
+    alert('GitLab URL and Token are required');
+    return;
+  }
+
+  $('btn-assess').disabled = true;
+  $('progress-section').style.display = 'block';
+  $('log-section').style.display = 'block';
+  $('report-section').style.display = 'none';
+  $('log-box').innerHTML = '';
+  setProgress(0, 'Starting …');
+
+  try {
+    const resp = await fetch(`${API}/api/assess`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ gitlab_url: url, gitlab_token: token, gitlab_group: group }),
+    });
+    const data = await resp.json();
+    if (!data.ok) {
+      alert(data.error || 'Assessment failed to start');
+      $('btn-assess').disabled = false;
+      return;
+    }
+    currentAid = data.assessment_id;
+    connectSSE(currentAid);
+  } catch (err) {
+    alert('Failed to connect to API: ' + err.message);
+    $('btn-assess').disabled = false;
+  }
+}
+
+function connectSSE(aid) {
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource(`${API}/api/assessments/${aid}/events`);
+
+  evtSource.addEventListener('snapshot', e => {
+    const d = JSON.parse(e.data);
+    (d.log || []).forEach(appendLog);
+  });
+
+  evtSource.addEventListener('log', e => {
+    const d = JSON.parse(e.data);
+    appendLog(d.message);
+  });
+
+  evtSource.addEventListener('progress', e => {
+    const d = JSON.parse(e.data);
+    setProgress(d.pct, d.step === 'done' ? 'Complete' : `${d.step} — ${d.pct}%`);
+  });
+
+  evtSource.addEventListener('done', e => {
+    const d = JSON.parse(e.data);
+    evtSource.close();
+    $('btn-assess').disabled = false;
+    setProgress(100, 'Assessment complete!');
+    renderReport(d.report);
+    loadHistory();
+  });
+
+  evtSource.addEventListener('error', e => {
+    try {
+      const d = JSON.parse(e.data);
+      appendLog('ERROR: ' + d.message);
+    } catch {}
+    evtSource.close();
+    $('btn-assess').disabled = false;
+    setProgress(0, 'Failed');
+  });
+}
+
+function appendLog(msg) {
+  const box = $('log-box');
+  box.innerHTML += msg + '\n';
+  box.scrollTop = box.scrollHeight;
+}
+
+function setProgress(pct, label) {
+  const bar = $('pbar');
+  bar.style.width = pct + '%';
+  bar.textContent = pct + '%';
+  $('plabel').textContent = label || '';
+}
+
+// ── Render Report ──
+function renderReport(report) {
+  $('report-section').style.display = 'block';
+
+  // Summary cards
+  const s = report.summary || {};
+  const grid = $('summary-grid');
+  grid.innerHTML = '';
+  const cards = [
+    { num: s.total_groups || 0, lbl: 'Groups', cls: 'num-blue' },
+    { num: s.total_subgroups || 0, lbl: 'Sub-groups', cls: 'num-blue' },
+    { num: s.total_projects || 0, lbl: 'Projects', cls: 'num-blue' },
+    { num: s.repos_with_ci || 0, lbl: 'With CI/CD', cls: 'num-green' },
+    { num: s.repos_with_lfs || 0, lbl: 'Using LFS', cls: 'num-orange' },
+    { num: s.repos_large || 0, lbl: 'Large Repos', cls: 'num-orange' },
+    { num: s.total_blockers || 0, lbl: 'Blockers', cls: s.total_blockers > 0 ? 'num-red' : 'num-green' },
+    { num: s.total_warnings || 0, lbl: 'Warnings', cls: s.total_warnings > 0 ? 'num-orange' : 'num-green' },
+  ];
+  cards.forEach(c => {
+    grid.innerHTML += `<div class="summary-card"><span class="num ${c.cls}">${c.num}</span><span class="lbl">${c.lbl}</span></div>`;
+  });
+
+  // Blockers
+  const blockers = report.blockers || [];
+  if (blockers.length > 0) {
+    $('blockers-section').style.display = 'block';
+    $('blockers-list').innerHTML = blockers.map(b =>
+      `<div class="issue-item">
+        <div class="issue-repo">${b.repo}</div>
+        <span class="issue-type type-blocker">${b.type.replace(/_/g, ' ')}</span>
+        <div class="issue-detail">${b.detail}</div>
+        <div class="issue-rec">&#128161; ${b.recommendation}</div>
+      </div>`
+    ).join('');
+  } else {
+    $('blockers-section').style.display = 'none';
+  }
+
+  // Warnings
+  const warns = report.warnings || [];
+  if (warns.length > 0) {
+    $('warnings-section').style.display = 'block';
+    $('warnings-list').innerHTML = warns.map(w =>
+      `<div class="issue-item">
+        <div class="issue-repo">${w.repo}</div>
+        <span class="issue-type type-warning">${w.type.replace(/_/g, ' ')}</span>
+        <div class="issue-detail">${w.detail}</div>
+        <div class="issue-rec">&#128161; ${w.recommendation}</div>
+      </div>`
+    ).join('');
+  } else {
+    $('warnings-section').style.display = 'none';
+  }
+
+  // Repo table
+  const repos = report.repos || [];
+  const thead = $('repo-thead');
+  const tbody = $('repo-tbody');
+  thead.innerHTML = '';
+  tbody.innerHTML = '';
+
+  if (repos.length > 0) {
+    const cols = ['name', 'visibility', 'repo_size_mb', 'has_lfs', 'has_ci_file',
+                  'branch_count', 'tag_count', 'ci_stages', 'large_files'];
+    const headers = ['Repository', 'Visibility', 'Size (MB)', 'LFS', 'CI/CD',
+                     'Branches', 'Tags', 'CI Stages', 'Large Files'];
+    headers.forEach(h => { thead.innerHTML += `<th>${h}</th>`; });
+
+    repos.forEach(r => {
+      const lf = (r.large_files || []);
+      const lfBadge = lf.length > 0
+        ? `<span class="badge badge-block">${lf.length} file(s)</span>`
+        : '<span class="badge badge-no">none</span>';
+      const sizeMb = r.repo_size_mb != null ? r.repo_size_mb.toFixed(1) : '?';
+      const sizeClass = (r.repo_size_mb || 0) > 1024 ? 'badge-warn' : 'badge-no';
+      tbody.innerHTML += `<tr>
+        <td>${r.name}</td>
+        <td>${r.visibility}</td>
+        <td><span class="badge ${sizeClass}">${sizeMb}</span></td>
+        <td>${r.has_lfs ? '<span class="badge badge-yes">Yes</span>' : '<span class="badge badge-no">No</span>'}</td>
+        <td>${r.has_ci_file ? '<span class="badge badge-yes">Yes</span>' : '<span class="badge badge-no">No</span>'}</td>
+        <td>${r.branch_count ?? '?'}</td>
+        <td>${r.tag_count ?? '?'}</td>
+        <td>${r.ci_stages ?? '-'}</td>
+        <td>${lfBadge}</td>
+      </tr>`;
+    });
+  }
+}
+
+// ── Load History ──
+async function loadHistory() {
+  try {
+    const resp = await fetch(`${API}/api/assessments`);
+    const items = await resp.json();
+    const list = $('history-list');
+    list.innerHTML = '';
+    if (!items.length) {
+      list.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;">No assessments yet.</div>';
+      return;
+    }
+    items.forEach(item => {
+      const statusCls = `hi-${item.status}`;
+      const s = item.report_summary || {};
+      const meta = item.finished_at
+        ? `${item.gitlab_group || '(all)'} — ${s.total_projects || '?'} repos — ${s.total_blockers || 0} blockers — ${s.total_warnings || 0} warnings`
+        : `${item.gitlab_group || '(all)'} — ${item.status}`;
+      list.innerHTML += `<div class="history-item" onclick="loadAssessment('${item.id}')">
+        <span class="hi-status ${statusCls}" style="width:10px;height:10px;border-radius:50%;display:inline-block;"></span>
+        <div class="hi-info">
+          <div class="hi-title">${item.gitlab_url} / ${item.gitlab_group || '(all)'}</div>
+          <div class="hi-meta">${meta} — ${new Date(item.created_at).toLocaleString()}</div>
+        </div>
+      </div>`;
+    });
+  } catch (err) {
+    console.error('Failed to load history:', err);
+  }
+}
+
+async function loadAssessment(aid) {
+  try {
+    const resp = await fetch(`${API}/api/assessments/${aid}`);
+    const data = await resp.json();
+    if (data.report) {
+      $('progress-section').style.display = 'none';
+      $('log-section').style.display = 'none';
+      renderReport(data.report);
+    }
+  } catch (err) {
+    console.error('Failed to load assessment:', err);
+  }
+}
+
+// Load history on page load
+loadHistory();
+</script>
+</body>
+</html>

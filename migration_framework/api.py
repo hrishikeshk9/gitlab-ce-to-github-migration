@@ -88,6 +88,12 @@ _sse_global_subscribers: list[queue.Queue] = []
 # SSE subscribers per migration id
 _sse_migration_subscribers: dict[str, list[queue.Queue]] = {}
 
+# ---------------------------------------------------------------------------
+# Assessment Registry — tracks standalone migration assessments
+# ---------------------------------------------------------------------------
+_assessments: dict[str, dict] = {}
+_assessment_sse_subscribers: dict[str, list[queue.Queue]] = {}
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -118,6 +124,7 @@ def _new_migration(body: dict) -> dict:
         "finished_at": None,
         "migrated_repos": [],
         "migrated_teams": [],
+        "stage_reports": {},   # per-stage summary reports (stage_name → dict)
     }
     with _lock:
         _migrations[mid] = record
@@ -300,6 +307,421 @@ def _mig_set_stage_done(mid: str, stage: str):
 
 
 # ---------------------------------------------------------------------------
+# Per-stage report collection
+# ---------------------------------------------------------------------------
+
+def _collect_stage_report(stage_name: str, output_dir: Path) -> dict:
+    """Build a summary dict for the given stage from its output files."""
+    report: dict = {"stage": stage_name, "completed_at": _now_iso()}
+
+    if stage_name == "discovery":
+        audit_path = output_dir / "audit_report.json"
+        if audit_path.exists():
+            try:
+                audit = json.loads(audit_path.read_text())
+                projects = audit.get("projects", [])
+                repo_details = audit.get("repo_details", {})
+                cicd = audit.get("project_cicd", {})
+                lfs_count = sum(1 for rd in repo_details.values() if rd.get("has_lfs"))
+                ci_count = sum(1 for cd in cicd.values() if cd.get("has_ci_file"))
+                gm = audit.get("group_members", {})
+                unique_users = set()
+                for members in gm.values():
+                    for m in members:
+                        unique_users.add(m.get("username", ""))
+                report["summary"] = {
+                    "groups": len(audit.get("groups", [])),
+                    "projects": len(projects),
+                    "unique_users": len(unique_users),
+                    "repos_with_lfs": lfs_count,
+                    "repos_with_ci": ci_count,
+                }
+            except Exception:
+                report["summary"] = {"error": "Could not parse audit_report.json"}
+
+    elif stage_name == "cicd":
+        cicd_path = output_dir / "cicd_conversion_report.json"
+        if cicd_path.exists():
+            try:
+                raw = json.loads(cicd_path.read_text())
+                repos = raw if isinstance(raw, list) else raw.get("repos", [])
+                converted = sum(1 for r in repos if r.get("status") in ("converted", "converted_with_warnings"))
+                skipped = sum(1 for r in repos if r.get("status") == "skipped")
+                failed = sum(1 for r in repos if r.get("status") == "failed")
+                total_warnings = sum(len(r.get("warnings", [])) for r in repos)
+                report["summary"] = {
+                    "total_repos": len(repos),
+                    "converted": converted,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "total_warnings": total_warnings,
+                }
+            except Exception:
+                report["summary"] = {"error": "Could not parse cicd_conversion_report.json"}
+        else:
+            report["summary"] = {"note": "No CICD report generated (no CI files?)"}
+
+    elif stage_name == "review_gate":
+        csv_path = output_dir / "migration_review.csv"
+        if csv_path.exists():
+            import csv as _csv
+            try:
+                with open(csv_path, newline="") as f:
+                    rows = list(_csv.DictReader(f))
+                report["summary"] = {
+                    "repos_in_review": len(rows),
+                    "csv_path": str(csv_path),
+                }
+            except Exception:
+                report["summary"] = {"repos_in_review": "?"}
+        else:
+            report["summary"] = {"note": "Review CSV not generated"}
+
+    elif stage_name == "users":
+        mapping_path = output_dir / "identity_mapping.json"
+        if mapping_path.exists():
+            try:
+                mapping = json.loads(mapping_path.read_text())
+                report["summary"] = {
+                    "teams_created": len(mapping.get("teams_created", [])),
+                    "users_mapped": len(mapping.get("user_mapping", {})),
+                }
+            except Exception:
+                report["summary"] = {"error": "Could not parse identity_mapping.json"}
+        else:
+            report["summary"] = {"note": "No identity mapping generated"}
+
+    elif stage_name == "repos":
+        state_path = output_dir / "migration_state.json"
+        if state_path.exists():
+            try:
+                state = json.loads(state_path.read_text())
+                total = len(state)
+                mirrored = sum(1 for v in state.values() if v.get("mirror") == "done")
+                data_done = sum(1 for v in state.values() if v.get("data") == "done")
+                report["summary"] = {
+                    "total_repos": total,
+                    "mirrored": mirrored,
+                    "data_migrated": data_done,
+                    "mirror_pending": total - mirrored,
+                }
+            except Exception:
+                report["summary"] = {"error": "Could not parse migration_state.json"}
+        else:
+            report["summary"] = {"note": "No migration state (dry run?)"}
+
+    elif stage_name == "validation":
+        val_path = output_dir / "validation_report.json"
+        if val_path.exists():
+            try:
+                val = json.loads(val_path.read_text())
+                repo_results = val.get("repos", [])
+                passed = sum(1 for r in repo_results if r.get("pass"))
+                failed = len(repo_results) - passed
+                workflows = val.get("workflows", [])
+                w_valid = sum(1 for w in workflows if w.get("valid"))
+                report["summary"] = {
+                    "repos_validated": len(repo_results),
+                    "passed": passed,
+                    "failed": failed,
+                    "workflows_validated": len(workflows),
+                    "workflows_valid": w_valid,
+                }
+            except Exception:
+                report["summary"] = {"error": "Could not parse validation_report.json"}
+        else:
+            report["summary"] = {"note": "No validation report generated"}
+
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Migration Assessment — standalone pre-migration analysis
+# ---------------------------------------------------------------------------
+
+# GitHub limits
+GITHUB_MAX_FILE_SIZE_MB = 100       # hard limit for push
+GITHUB_WARNING_FILE_SIZE_MB = 50    # recommended max before LFS
+GITHUB_REPO_SIZE_WARNING_GB = 1     # repos >1 GB are sluggish
+GITHUB_REPO_SIZE_LIMIT_GB = 5       # practical limit
+
+
+def _emit_assessment(aid: str, event: str, data: dict):
+    """Push an SSE event to all subscribers of a specific assessment."""
+    msg = f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+    for q in list(_assessment_sse_subscribers.get(aid, [])):
+        try:
+            q.put_nowait(msg)
+        except queue.Full:
+            pass
+
+
+def _assess_log(aid: str, message: str):
+    """Append a log line to an assessment record and push via SSE."""
+    with _lock:
+        rec = _assessments.get(aid)
+        if rec:
+            rec.setdefault("log", [])
+            if len(rec["log"]) < MAX_LOG:
+                rec["log"].append(message)
+    _emit_assessment(aid, "log", {"message": message})
+
+
+def _run_assessment(aid: str, body: dict):
+    """Run a standalone migration assessment in a background thread."""
+    gitlab_url = body.get("gitlab_url", "http://localhost:8929").rstrip("/")
+    gitlab_token = body.get("gitlab_token", "")
+    gitlab_group = body.get("gitlab_group", "")
+
+    with _lock:
+        rec = _assessments.get(aid)
+        if rec:
+            rec["status"] = "running"
+            rec["started_at"] = _now_iso()
+
+    _assess_log(aid, f"▶ Starting assessment for {gitlab_url} / {gitlab_group or '(all)'}")
+
+    try:
+        client = GitLabClient(url=gitlab_url, token=gitlab_token)
+
+        # ── Step 1: Discover groups ──
+        _assess_log(aid, "▶ Discovering groups & subgroups …")
+        if gitlab_group:
+            all_groups = client.list_groups()
+            groups = [g for g in all_groups
+                      if g.get("full_path", "").startswith(gitlab_group)
+                      or g.get("path") == gitlab_group]
+        else:
+            groups = client.list_groups()
+
+        for g in groups:
+            g["subgroups"] = client.list_subgroups(g["id"])
+
+        _assess_log(aid, f"  Found {len(groups)} groups")
+        _emit_assessment(aid, "progress", {"step": "groups", "pct": 10})
+
+        # ── Step 2: Discover projects ──
+        _assess_log(aid, "▶ Discovering projects …")
+        seen_ids: set[int] = set()
+        projects: list[dict] = []
+        for g in groups:
+            for p in client.list_group_projects(g["id"]):
+                if p["id"] not in seen_ids:
+                    seen_ids.add(p["id"])
+                    projects.append(p)
+
+        _assess_log(aid, f"  Found {len(projects)} projects")
+        _emit_assessment(aid, "progress", {"step": "projects", "pct": 25})
+
+        # ── Step 3: Analyze each project ──
+        _assess_log(aid, "▶ Analyzing repos for GitHub compatibility …")
+        blockers: list[dict] = []
+        warnings: list[dict] = []
+        repo_analyses: list[dict] = []
+
+        for i, p in enumerate(projects):
+            pid = p["id"]
+            pname = p.get("path_with_namespace", str(pid))
+            analysis: dict = {
+                "project_id": pid,
+                "name": pname,
+                "visibility": p.get("visibility", "private"),
+                "default_branch": p.get("default_branch", "main"),
+            }
+
+            # ── Repo size (statistics API — GitLab 14+) ──
+            try:
+                resp = client.session.get(
+                    f"{client.url}/api/v4/projects/{pid}",
+                    params={"statistics": "true"},
+                )
+                resp.raise_for_status()
+                stats = resp.json().get("statistics", {})
+                repo_size_bytes = stats.get("repository_size", 0)
+                repo_size_mb = repo_size_bytes / (1024 * 1024)
+                analysis["repo_size_mb"] = round(repo_size_mb, 2)
+                analysis["storage_size_mb"] = round(stats.get("storage_size", 0) / (1024 * 1024), 2)
+
+                if repo_size_mb > GITHUB_REPO_SIZE_LIMIT_GB * 1024:
+                    blockers.append({
+                        "repo": pname,
+                        "type": "repo_size_critical",
+                        "detail": f"Repo is {repo_size_mb:.0f} MB — exceeds GitHub's {GITHUB_REPO_SIZE_LIMIT_GB} GB practical limit",
+                        "recommendation": "Use git-filter-repo to remove large files, split the repo, or use Git LFS",
+                    })
+                elif repo_size_mb > GITHUB_REPO_SIZE_WARNING_GB * 1024:
+                    warnings.append({
+                        "repo": pname,
+                        "type": "repo_size_large",
+                        "detail": f"Repo is {repo_size_mb:.0f} MB — GitHub recommends < {GITHUB_REPO_SIZE_WARNING_GB} GB",
+                        "recommendation": "Consider cleaning up history or using LFS for large binaries",
+                    })
+            except Exception:
+                analysis["repo_size_mb"] = None
+
+            # ── LFS usage ──
+            has_lfs = client.has_lfs_objects(pid)
+            analysis["has_lfs"] = has_lfs
+            if has_lfs:
+                warnings.append({
+                    "repo": pname,
+                    "type": "lfs_detected",
+                    "detail": "Repository uses Git LFS — ensure LFS is enabled on GitHub target",
+                    "recommendation": "Enable LFS on GitHub & verify LFS quota",
+                })
+
+            # ── Large files in repository tree ──
+            large_files: list[dict] = []
+            try:
+                tree = client._paginated_get(
+                    f"/api/v4/projects/{pid}/repository/tree",
+                    {"recursive": "true", "per_page": 100},
+                )
+                for item in tree:
+                    if item.get("type") == "blob":
+                        # Get file size via blob API
+                        try:
+                            blob_resp = client.session.head(
+                                f"{client.url}/api/v4/projects/{pid}/repository/blobs/{item['id']}",
+                            )
+                            if blob_resp.status_code == 200:
+                                # Try to get size from content-length or fetch it
+                                blob_detail = client.session.get(
+                                    f"{client.url}/api/v4/projects/{pid}/repository/blobs/{item['id']}",
+                                ).json()
+                                file_size = blob_detail.get("size", 0)
+                                file_size_mb = file_size / (1024 * 1024)
+                                if file_size_mb > GITHUB_MAX_FILE_SIZE_MB:
+                                    large_files.append({
+                                        "path": item.get("path", ""),
+                                        "size_mb": round(file_size_mb, 2),
+                                        "severity": "blocker",
+                                    })
+                                    blockers.append({
+                                        "repo": pname,
+                                        "type": "file_too_large",
+                                        "detail": f"{item.get('path', '')} is {file_size_mb:.1f} MB — exceeds GitHub's {GITHUB_MAX_FILE_SIZE_MB} MB push limit",
+                                        "recommendation": "Add to .gitattributes for LFS tracking, or remove from history with git-filter-repo",
+                                    })
+                                elif file_size_mb > GITHUB_WARNING_FILE_SIZE_MB:
+                                    large_files.append({
+                                        "path": item.get("path", ""),
+                                        "size_mb": round(file_size_mb, 2),
+                                        "severity": "warning",
+                                    })
+                                    warnings.append({
+                                        "repo": pname,
+                                        "type": "file_large",
+                                        "detail": f"{item.get('path', '')} is {file_size_mb:.1f} MB — consider LFS",
+                                        "recommendation": "Track with Git LFS to avoid push slowness",
+                                    })
+                        except Exception:
+                            pass
+            except Exception as exc:
+                _assess_log(aid, f"  ⚠ Could not scan tree for {pname}: {exc}")
+
+            analysis["large_files"] = large_files
+
+            # ── Branch & tag counts ──
+            try:
+                analysis["branch_count"] = len(client.list_branches(pid))
+                analysis["tag_count"] = len(client.list_tags(pid))
+            except Exception:
+                analysis["branch_count"] = None
+                analysis["tag_count"] = None
+
+            # ── CI/CD file ──
+            ci_content = client.get_file_content(pid, ".gitlab-ci.yml")
+            analysis["has_ci_file"] = ci_content is not None
+            if ci_content:
+                try:
+                    ci_parsed = yaml.safe_load(ci_content.replace('\\', '/'))
+                    includes = []
+                    inc = (ci_parsed or {}).get("include", [])
+                    if isinstance(inc, (str, dict)):
+                        includes = [inc]
+                    elif isinstance(inc, list):
+                        includes = inc
+                    analysis["ci_includes"] = len(includes)
+                    analysis["ci_stages"] = len((ci_parsed or {}).get("stages", []))
+                except Exception:
+                    analysis["ci_includes"] = 0
+                    analysis["ci_stages"] = 0
+            else:
+                analysis["ci_includes"] = 0
+                analysis["ci_stages"] = 0
+
+            repo_analyses.append(analysis)
+
+            # Progress
+            pct = 25 + int((i + 1) / len(projects) * 65)
+            if (i + 1) % 5 == 0 or (i + 1) == len(projects):
+                _assess_log(aid, f"  Analyzed {i + 1}/{len(projects)} repos")
+                _emit_assessment(aid, "progress", {"step": "analysis", "pct": pct})
+
+        # ── Step 4: Build final assessment report ──
+        _assess_log(aid, "▶ Building assessment report …")
+
+        lfs_repos = [a for a in repo_analyses if a.get("has_lfs")]
+        ci_repos = [a for a in repo_analyses if a.get("has_ci_file")]
+        large_repos = [a for a in repo_analyses
+                       if (a.get("repo_size_mb") or 0) > GITHUB_REPO_SIZE_WARNING_GB * 1024]
+
+        assessment_report = {
+            "id": aid,
+            "gitlab_url": gitlab_url,
+            "gitlab_group": gitlab_group or "(all)",
+            "assessed_at": _now_iso(),
+            "summary": {
+                "total_groups": len(groups),
+                "total_subgroups": sum(len(g.get("subgroups", [])) for g in groups),
+                "total_projects": len(projects),
+                "repos_with_lfs": len(lfs_repos),
+                "repos_with_ci": len(ci_repos),
+                "repos_large": len(large_repos),
+                "total_blockers": len(blockers),
+                "total_warnings": len(warnings),
+            },
+            "blockers": blockers,
+            "warnings": warnings,
+            "repos": repo_analyses,
+        }
+
+        with _lock:
+            rec = _assessments.get(aid)
+            if rec:
+                rec["status"] = "completed"
+                rec["finished_at"] = _now_iso()
+                rec["report"] = assessment_report
+
+        _assess_log(aid, f"✓ Assessment complete — {len(blockers)} blockers, {len(warnings)} warnings")
+        _emit_assessment(aid, "progress", {"step": "done", "pct": 100})
+        _emit_assessment(aid, "done", {"report": assessment_report})
+
+    except requests.exceptions.ConnectionError as exc:
+        _assess_log(aid, f"✗ Cannot connect to GitLab at {gitlab_url}: {exc}")
+        with _lock:
+            rec = _assessments.get(aid)
+            if rec:
+                rec["status"] = "failed"
+                rec["error"] = str(exc)
+                rec["finished_at"] = _now_iso()
+        _emit_assessment(aid, "error", {"message": f"Connection error: {exc}"})
+
+    except Exception as exc:
+        tb = traceback.format_exc()
+        _assess_log(aid, f"✗ Assessment failed: {exc}")
+        logger.error(tb)
+        with _lock:
+            rec = _assessments.get(aid)
+            if rec:
+                rec["status"] = "failed"
+                rec["error"] = str(exc)
+                rec["finished_at"] = _now_iso()
+        _emit_assessment(aid, "error", {"message": str(exc)})
+
+
+# ---------------------------------------------------------------------------
 # Build a MigrationConfig-like dict from form inputs
 # ---------------------------------------------------------------------------
 
@@ -331,6 +753,7 @@ def _build_config(body: dict) -> dict:
             "lfs": True,
             "concurrency": 4,
             "skip_archived": False,
+            "repo_limit": int(body["repo_limit"]) if body.get("repo_limit") else None,
         },
         "output_dir": _DEFAULT_OUTPUT_DIR,  # overridden per-migration in _run_migration
     }
@@ -494,11 +917,33 @@ def _run_migration(mid: str, body: dict):
             _mig_set_progress(mid, name, done_pct)
             _mig_log(mid, f"✓ Stage {name} complete ({done_pct}%)")
 
+            # ── Collect per-stage report ──
+            stage_report = _collect_stage_report(name, output_dir)
+            with _lock:
+                if rec:
+                    rec.setdefault("stage_reports", {})[name] = stage_report
+            summary = stage_report.get("summary", {})
+            if summary:
+                _mig_log(mid, f"📋 {name} report: {json.dumps(summary, default=str)}")
+            _emit_migration(mid, "stage_report", {"stage": name, "report": stage_report})
+            _save_history()
+
             # After discovery, capture repo list for rollback tracking
+            # and apply repo_limit if set (trim audit_report.json)
             if name == "discovery":
                 audit_path = output_dir / "audit_report.json"
                 if audit_path.exists():
                     audit = json.loads(audit_path.read_text())
+
+                    # ── repo_limit: trim projects for safe testing ──
+                    repo_limit = cfg_dict.get("options", {}).get("repo_limit")
+                    all_projects = audit.get("projects", [])
+                    if repo_limit and repo_limit > 0 and len(all_projects) > repo_limit:
+                        _mig_log(mid, f"⚙ repo_limit={repo_limit} — trimming {len(all_projects)} projects to first {repo_limit}")
+                        audit["projects"] = all_projects[:repo_limit]
+                        # Rewrite the audit so downstream stages see the trimmed list
+                        audit_path.write_text(json.dumps(audit, indent=2, default=str))
+
                     from migration_framework.stages.repo_migration import _github_repo_name
                     repos = [_github_repo_name(p) for p in audit.get("projects", [])]
                     teams = [g.get("full_path", g["path"]).replace("/", "-").lower()
@@ -786,11 +1231,27 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
             # /api/migrations/<id>/final-report  (validation + cicd as JSON table)
             elif len(parts) == 5 and parts[4] == "final-report":
                 self._handle_final_report(parts[3])
+            # /api/migrations/<id>/stage-reports  (per-stage summary reports)
+            elif len(parts) == 5 and parts[4] == "stage-reports":
+                self._handle_stage_reports(parts[3])
             else:
                 self._send_json({"error": "not found"}, 404)
 
         elif path == "/api/dashboard/events":
             self._handle_sse_global()
+
+        # ── Assessment endpoints ──
+        elif path == "/api/assessments":
+            self._handle_list_assessments()
+
+        elif path.startswith("/api/assessments/"):
+            parts = path.split("/")
+            if len(parts) == 4:
+                self._handle_get_assessment(parts[3])
+            elif len(parts) == 5 and parts[4] == "events":
+                self._handle_sse_assessment(parts[3])
+            else:
+                self._send_json({"error": "not found"}, 404)
 
         else:
             self._send_json({"error": "not found"}, 404)
@@ -816,6 +1277,8 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
                 self._handle_upload_csv(parts[3])
             else:
                 self._send_json({"error": "not found"}, 404)
+        elif path == "/api/assess":
+            self._handle_assess()
         else:
             self._send_json({"error": "not found"}, 404)
 
@@ -1045,6 +1508,18 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
 
         self._send_json({"columns": list(rows[0].keys()) if rows else [], "rows": rows})
 
+    # ----- per-stage reports -----
+
+    def _handle_stage_reports(self, mid: str):
+        """Return per-stage summary reports for a migration."""
+        with _lock:
+            rec = _migrations.get(mid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            reports = dict(rec.get("stage_reports", {}))
+        self._send_json({"id": mid, "stage_reports": reports})
+
     # ----- final report (aggregated JSON) -----
 
     def _handle_final_report(self, mid: str):
@@ -1272,6 +1747,112 @@ class MigrationAPIHandler(http.server.BaseHTTPRequestHandler):
         t = threading.Thread(target=_run_rollback, args=(mid, body), daemon=True)
         t.start()
         self._send_json({"ok": True, "message": "Rollback started", "migration_id": mid})
+
+    # ----- assessment handlers -----
+
+    def _handle_assess(self):
+        """POST /api/assess — start a standalone migration assessment."""
+        body = self._read_body()
+
+        # Validate required fields
+        if not body.get("gitlab_url") or not body.get("gitlab_token"):
+            self._send_json({"error": "Missing required fields: gitlab_url, gitlab_token"}, 400)
+            return
+
+        aid = str(uuid.uuid4())[:8]
+        record = {
+            "id": aid,
+            "status": "queued",
+            "gitlab_url": body.get("gitlab_url", "").rstrip("/"),
+            "gitlab_group": body.get("gitlab_group", ""),
+            "created_at": _now_iso(),
+            "started_at": None,
+            "finished_at": None,
+            "log": [],
+            "error": None,
+            "report": None,
+        }
+        with _lock:
+            _assessments[aid] = record
+            _assessment_sse_subscribers[aid] = []
+
+        t = threading.Thread(target=_run_assessment, args=(aid, body), daemon=True)
+        t.start()
+        self._send_json({"ok": True, "message": "Assessment started", "assessment_id": aid})
+
+    def _handle_list_assessments(self):
+        """GET /api/assessments — list all assessments."""
+        with _lock:
+            items = []
+            for rec in _assessments.values():
+                safe = dict(rec)
+                # Don't send full report in list view — too large
+                if safe.get("report"):
+                    safe["report_summary"] = safe["report"].get("summary", {})
+                    safe.pop("report", None)
+                safe.pop("log", None)  # omit log from list
+                items.append(safe)
+        self._send_json(sorted(items, key=lambda x: x.get("created_at", ""), reverse=True))
+
+    def _handle_get_assessment(self, aid: str):
+        """GET /api/assessments/<id> — full assessment detail."""
+        with _lock:
+            rec = _assessments.get(aid)
+            if not rec:
+                self._send_json({"error": "not found"}, 404)
+                return
+            self._send_json(dict(rec))
+
+    def _handle_sse_assessment(self, aid: str):
+        """GET /api/assessments/<id>/events — SSE stream for an assessment."""
+        with _lock:
+            if aid not in _assessments:
+                self._send_json({"error": "not found"}, 404)
+                return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q: queue.Queue = queue.Queue(maxsize=200)
+        with _lock:
+            _assessment_sse_subscribers.setdefault(aid, []).append(q)
+
+        # Send current state as snapshot
+        with _lock:
+            rec = _assessments.get(aid, {})
+            snap = {
+                "id": aid,
+                "status": rec.get("status"),
+                "log": rec.get("log", []),
+            }
+        self.wfile.write(f"event: snapshot\ndata: {json.dumps(snap)}\n\n".encode())
+        self.wfile.flush()
+
+        try:
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    self.wfile.write(msg.encode())
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    # Stop streaming once assessment is done
+                    with _lock:
+                        rec = _assessments.get(aid, {})
+                        if rec.get("status") in ("completed", "failed"):
+                            break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                _assessment_sse_subscribers.get(aid, []).remove(q)
+            except ValueError:
+                pass
 
 
 # ---------------------------------------------------------------------------

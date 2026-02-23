@@ -244,6 +244,7 @@
     <p>540 repos &middot; 12 CI templates &middot; Windows + Linux &middot; Enter credentials, hit Migrate, watch it go.</p>
     <div style="display:flex;justify-content:center;gap:1.5rem;margin-top:.6rem;">
       <a href="/" style="color:var(--muted);font-size:.82rem;text-decoration:none;">Hub</a>
+      <a href="/assess.html" style="color:var(--muted);font-size:.82rem;text-decoration:none;">Assessment</a>
       <a href="/migrate.html" style="color:var(--accent);font-size:.82rem;text-decoration:none;border-bottom:1px solid var(--accent);">Console</a>
       <a href="/dashboard.html" style="color:var(--muted);font-size:.82rem;text-decoration:none;">Dashboard</a>
     </div>
@@ -304,6 +305,10 @@
       <label for="gl_token">Personal Access Token</label>
       <input type="text" id="gl_token" placeholder="glpat-xxxxx" value="idczTEweFZwLiVrunNPZ">
       <div class="input-hint">Hardcoded local PAT. Replace with your own for external GitLab.</div>
+
+      <label for="repo_limit">Repo Limit <span style="font-size:.78rem;color:var(--muted);">(optional)</span></label>
+      <input type="number" id="repo_limit" placeholder="e.g. 5" min="1" step="1">
+      <div class="input-hint">Restrict migration to the first N repos. Leave blank for all. Useful for safe testing.</div>
     </div>
 
     <!-- ── GitHub Target ── -->
@@ -355,19 +360,19 @@
         <span class="stage-desc">(scan GitLab groups &amp; repos)</span>
       </div>
       <div class="stage-check">
+        <input type="checkbox" id="stg-cicd" checked data-stage="cicd">
+        <label for="stg-cicd">2. CI/CD Convert</label>
+        <span class="stage-desc">(.gitlab-ci.yml &rarr; GitHub Actions)</span>
+      </div>
+      <div class="stage-check">
         <input type="checkbox" id="stg-users" checked data-stage="users">
-        <label for="stg-users">2. Users &amp; Teams</label>
+        <label for="stg-users">3. Users &amp; Teams</label>
         <span class="stage-desc">(map identities, provision teams)</span>
       </div>
       <div class="stage-check">
         <input type="checkbox" id="stg-repos" checked data-stage="repos">
-        <label for="stg-repos">3. Repo Mirror</label>
+        <label for="stg-repos">4. Repo Mirror</label>
         <span class="stage-desc">(git push --mirror + issues/MRs)</span>
-      </div>
-      <div class="stage-check">
-        <input type="checkbox" id="stg-cicd" checked data-stage="cicd">
-        <label for="stg-cicd">4. CI/CD Convert</label>
-        <span class="stage-desc">(.gitlab-ci.yml &rarr; GitHub Actions)</span>
       </div>
       <div class="stage-check">
         <input type="checkbox" id="stg-validation" checked data-stage="validation">
@@ -639,6 +644,7 @@ function getFormData() {
     ? $('gh_user').value.trim()
     : $('gh_org').value.trim();
 
+  const repoLimitVal = $('repo_limit').value.trim();
   return {
     gitlab_url:       $('gl_url').value.trim(),
     gitlab_group:     $('gl_group').value.trim(),
@@ -650,6 +656,7 @@ function getFormData() {
     github_dest_type: destType,       // 'org' | 'personal'
     dry_run:          $('dry_run').checked,
     stages:           selectedStages,  // e.g. ['discovery','repos','cicd']
+    repo_limit:       repoLimitVal ? parseInt(repoLimitVal, 10) : null,
   };
 }
 
